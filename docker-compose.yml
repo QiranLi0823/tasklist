@@ -1,0 +1,9 @@
+services:
+  tasklist:
+    build: .
+    container_name: tasklist
+    restart: unless-stopped
+    ports:
+      - "3000:3000"   # 左边改成你想对外暴露的端口
+    volumes:
+      - ./data:/app/data   # SQLite 数据持久化到宿主机

@@ -1,0 +1,18 @@
+[Unit]
+Description=Tasklist (Express + SQLite)
+After=network.target
+
+[Service]
+Type=simple
+# TODO: 改成实际的运行用户和项目路径
+User=www-data
+WorkingDirectory=/opt/tasklist
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DATA_DIR=/opt/tasklist/data
+
+[Install]
+WantedBy=multi-user.target

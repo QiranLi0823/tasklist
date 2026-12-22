@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>我的任务清单</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="header-left">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+        </span>
+        <h1>我的任务清单</h1>
+      </div>
+      <div class="header-right">
+        <div class="view-toggle" id="view-toggle">
+          <button class="chip active" data-view="list">列表</button>
+          <button class="chip" data-view="calendar">日历</button>
+        </div>
+        <div class="stats" id="stats"></div>
+      </div>
+    </header>
+
+    <!-- 快捷添加 -->
+    <form id="quick-add" autocomplete="off">
+      <input type="text" id="qa-title" placeholder="添加新任务，回车提交…" maxlength="200" required>
+      <select id="qa-tag"><option value="">无标签</option></select>
+      <select id="qa-priority">
+        <option value="1">高</option>
+        <option value="2" selected>中</option>
+        <option value="3">低</option>
+      </select>
+      <input type="date" id="qa-due">
+      <button type="submit" class="btn-primary">添加</button>
+    </form>
+
+    <!-- 过滤栏 -->
+    <div class="toolbar">
+      <div class="filters" id="status-filters">
+        <button class="chip active" data-status="all">全部</button>
+        <button class="chip" data-status="active">进行中</button>
+        <button class="chip" data-status="done">已完成</button>
+      </div>
+      <div class="filters" id="tag-filters"></div>
+      <button id="clear-done" class="link-btn" title="删除所有已完成任务">清理已完成</button>
+    </div>
+
+    <!-- 任务列表 -->
+    <ul id="task-list"></ul>
+    <div id="empty" class="empty" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></svg>
+      暂无任务，在上方输入框添加第一条吧
+    </div>
+
+    <!-- 日历视图 -->
+    <section id="calendar-view" hidden>
+      <div class="cal-nav">
+        <button class="icon-btn" id="cal-prev" title="上个月" aria-label="上个月"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+        <strong id="cal-title"></strong>
+        <button class="icon-btn" id="cal-next" title="下个月" aria-label="下个月"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
+        <button class="chip" id="cal-today">今天</button>
+        <span class="cal-hint" id="cal-hint"></span>
+      </div>
+      <div class="cal-grid cal-weekdays">
+        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+      </div>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="day-panel" id="day-panel" hidden>
+        <div class="day-panel-head">
+          <strong id="day-panel-title"></strong>
+          <button class="icon-btn" id="day-panel-close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+        </div>
+        <form id="day-add" autocomplete="off">
+          <input type="text" id="da-title" placeholder="添加到这一天，回车提交…" maxlength="200">
+          <select id="da-priority">
+            <option value="1">高</option>
+            <option value="2" selected>中</option>
+            <option value="3">低</option>
+          </select>
+          <button type="submit" class="btn-primary">添加</button>
+        </form>
+        <ul id="day-tasks"></ul>
+      </div>
+    </section>
+  </div>
+
+  <!-- 编辑弹窗 -->
+  <dialog id="edit-dialog">
+    <form id="edit-form" method="dialog">
+      <h2>编辑任务</h2>
+      <input type="hidden" id="ed-id">
+      <label>标题<input type="text" id="ed-title" maxlength="200" required></label>
+      <label>备注<textarea id="ed-notes" rows="3"></textarea></label>
+      <div class="row">
+        <label>标签<input type="text" id="ed-tag" list="tag-list" placeholder="如：工作 / 学习">
+          <datalist id="tag-list"></datalist>
+        </label>
+        <label>优先级
+          <select id="ed-priority">
+            <option value="1">高</option>
+            <option value="2">中</option>
+            <option value="3">低</option>
+          </select>
+        </label>
+        <label>截止日期<input type="date" id="ed-due"></label>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="ed-cancel">取消</button>
+        <button type="submit" class="btn-primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
