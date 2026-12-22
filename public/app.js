@@ -13,12 +13,28 @@ const state = {
   calMode: 'month',     // month | week
   calAnchor: null,      // 周模式下当前周的锚点日期 YYYY-MM-DD
   selectedDate: null,
+  q: '',                // 全局搜索关键词
+  tlMode: 'rail',       // 时间线：rail 索引轨 | overlay 浮动 | pinned 固定
 };
 
 const PRESET_TAGS = [];   // 预设已迁移到后端 tags 表（工作/学习/生活 自动种子）
 const WD_EN = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const WD_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const taskById = {};   // 撤销 / 抽屉用的本地缓存
+let latestExams = [];  // 考试安排缓存
+let latestSemesters = [];  // 学期缓存（start_date DESC）
+
+function diffDays(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
+
+// 某日期落在哪个学期、第几教学周（超出总周数也继续计数，如考试周）
+function semesterForDate(ds) {
+  let best = null;
+  for (const s of latestSemesters) {
+    if (ds >= s.start_date && (!best || s.start_date > best.start_date)) best = s;
+  }
+  if (!best) return null;
+  return { sem: best, week: Math.floor(diffDays(best.start_date, ds) / 7) + 1 };
+}
 
 // ---------- 基础工具 ----------
 
@@ -75,20 +91,26 @@ async function api(url, options = {}) {
 // ---------- 主刷新 ----------
 
 async function refresh() {
-  const isTrash = state.view === 'trash' && !state.due;
+  const isTrash = state.view === 'trash' && !state.due && !state.q;
+  const isExams = state.view === 'exams' && !state.due;
   const params = new URLSearchParams();
-  if (state.due) { params.set('view', 'all'); params.set('due', state.due); }
+  if (state.q) { params.set('view', 'all'); params.set('q', state.q); }
+  else if (state.due) { params.set('view', 'all'); params.set('due', state.due); }
   else params.set('view', state.view);
   if (state.tag) params.set('tag', state.tag);
   params.set('sort', state.sort === 'section' ? 'priority' : state.sort);
 
-  const [tasksOpt, tags, allTasks, trashTasks] = await Promise.all([
-    isTrash ? Promise.resolve(null) : api('/api/tasks?' + params),
+  const [tasksOpt, tags, allTasks, trashTasks, exams, semesters] = await Promise.all([
+    isTrash || isExams ? Promise.resolve(null) : api('/api/tasks?' + params),
     api('/api/tags'),
     api('/api/tasks'),
     api('/api/tasks?view=trash'),
+    api('/api/exams'),
+    api('/api/semesters'),
   ]);
-  const tasks = tasksOpt || trashTasks;
+  latestExams = exams;
+  latestSemesters = semesters;
+  const tasks = tasksOpt || (isTrash ? trashTasks : []);
   for (const t of allTasks) taskById[t.id] = t;
   for (const t of tasks) taskById[t.id] = t;
 
@@ -99,12 +121,32 @@ async function refresh() {
   renderDueFilterBar();
   renderList(tasks);
 
-  // 快速录入标签下拉 + 抽屉 datalist（来自后端标签库）
+  // 版面显隐：列表 / 考试 / 日历
+  $('#list-view').hidden = state.layout === 'calendar' || isExams;
+  $('#exams-view').hidden = state.layout !== 'list' || !isExams;
+  $('#quick-add').hidden = state.layout === 'calendar' || isExams;
+  if (isExams) renderExams();
+
+  // 搜索结果计数（考试视图由 renderExams 自己更新）
+  const sc = $('#search-count');
+  if (state.q && !isExams) { sc.textContent = `${tasks.length} 条结果`; sc.hidden = false; }
+  else if (!state.q) sc.hidden = true;
+
+  // 快速录入标签下拉 + 抽屉 datalist（来自后端标签库；重建时保留当前选择）
+  const qaTag = $('#qa-tag').value, qaPri = $('#qa-priority').value;
   const allTags = [...new Set([...PRESET_TAGS, ...tags.map((t) => t.tag)])];
   $('#qa-tag').innerHTML = '<option value="">无标签</option>' +
     allTags.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   $('#tag-list').innerHTML = allTags.map((t) => `<option value="${escapeHtml(t)}">`).join('');
+  $('#qa-tag').value = allTags.includes(qaTag) ? qaTag : '';
+  $('#qa-priority').value = qaPri || '2';
+  if (pendingQa) {
+    if (pendingQa.tag && allTags.includes(pendingQa.tag)) $('#qa-tag').value = pendingQa.tag;
+    if (pendingQa.priority) $('#qa-priority').value = pendingQa.priority;
+    pendingQa = null;
+  }
 
+  savePrefs();
   if (state.layout === 'calendar') await renderCalendar();
 }
 
@@ -113,7 +155,9 @@ async function refresh() {
 function renderMasthead(allTasks) {
   const now = new Date();
   const today = todayStr();
-  $('#mast-issue').textContent = `ISSUE No.${isoWeek(now)} · ${now.getFullYear()}`;
+  const cur = semesterForDate(today);
+  $('#mast-issue').textContent = `ISSUE No.${isoWeek(now)} · ${now.getFullYear()}` +
+    (cur ? ` · ${cur.sem.name} · 教学周 ${cur.week}` : '');
   $('#mast-date').textContent = `${pad(now.getMonth() + 1)}·${pad(now.getDate())}`;
   $('#mast-sub').textContent = `${WD_ZH[now.getDay()]} · ${WD_EN[now.getDay()]}`;
 
@@ -139,10 +183,11 @@ function renderNav(allTasks, trashCount) {
     backlog: pend.filter((t) => !t.due_date || t.due_date > wkEnd).length,
     done: allTasks.length - pend.length,
     trash: trashCount || 0,
+    exams: latestExams.length,
     all: allTasks.length,
   };
   document.querySelectorAll('#view-nav .nav-item').forEach((b) => {
-    b.classList.toggle('active', b.dataset.view === state.view && !state.due);
+    b.classList.toggle('active', b.dataset.view === state.view && !state.due && !state.q);
     const c = b.querySelector('.nav-count');
     c.textContent = counts[b.dataset.view];
     c.hidden = !counts[b.dataset.view];
@@ -260,6 +305,9 @@ $('#view-nav').addEventListener('click', (e) => {
   const v = btn.dataset.view;
   state.view = v;
   state.due = '';
+  state.q = '';
+  $('#search-input').value = '';
+  $('#search-clear').hidden = true;
   if (v === 'week') {
     // WEEK → 日历模式的周视图
     state.calMode = 'week';
@@ -282,6 +330,21 @@ $('#tag-filters').addEventListener('click', (e) => {
 
 // ---------- 任务行 ----------
 
+// 今天截止且设了时间的任务 → 剩余时间提示
+function dueCountdown(t) {
+  if (t.done || !t.due_time || t.due_date !== todayStr()) return null;
+  const now = new Date();
+  const [hh, mm] = t.due_time.split(':').map(Number);
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
+  const mins = Math.round((target - now) / 60000);
+  const fmt = (abs) => abs >= 60
+    ? `${Math.floor(abs / 60)} 小时${abs % 60 ? ` ${abs % 60} 分` : ''}`
+    : `${abs} 分钟`;
+  if (mins > 0) return { text: `剩 ${fmt(mins)}`, urgent: mins <= 60 };
+  if (mins === 0) return { text: '即将到时', urgent: true };
+  return { text: `超时 ${fmt(-mins)}`, urgent: true };
+}
+
 function metaHtml(t) {
   const today = todayStr();
   const parts = [`<b class="m-p p${t.priority}">P${t.priority}</b>`];
@@ -293,6 +356,8 @@ function metaHtml(t) {
     else if (!t.done && t.due_date === today) label = `DUE TODAY ${m}/${d}`;
     if (t.due_time) label += ` ${t.due_time}`;
     parts.push(`<span class="${cls} tabular">${label}</span>`);
+    const cd = dueCountdown(t);
+    if (cd) parts.push(`<span class="m-cd${cd.urgent ? ' urgent' : ''}">${cd.text}</span>`);
   }
   const subs = parseSubs(t.subtasks);
   if (subs.length) {
@@ -306,8 +371,8 @@ function metaHtml(t) {
 function rowHtml(t) {
   const draggable = (state.sort === 'manual' && state.layout === 'list') ? ' draggable="true"' : '';
   return `
-    <li class="row ${t.done ? 'done' : ''}" data-id="${t.id}"${draggable}>
-      <button class="check" type="button" role="checkbox" aria-checked="${t.done ? 'true' : 'false'}" aria-label="标记完成">${t.done ? '✓' : ''}</button>
+    <li class="row ${t.done ? 'done' : ''}" data-id="${t.id}" tabindex="0"${draggable}>
+      <button class="check" type="button" role="checkbox" aria-checked="${t.done ? 'true' : 'false'}" aria-label="标记完成" tabindex="-1">${t.done ? '✓' : ''}</button>
       <span class="row-title">${escapeHtml(t.title)}</span>
       <span class="row-meta">${metaHtml(t)}</span>
     </li>`;
@@ -454,10 +519,14 @@ let toastTimer = null;
 function showToast(msg, undoFn) {
   const el = $('#toast');
   $('#toast-msg').textContent = msg;
-  $('#toast-undo').onclick = async () => {
-    hideToast();
-    try { await undoFn(); await refresh(); } catch (err) { alert(err.message); refresh(); }
-  };
+  const btn = $('#toast-undo');
+  btn.hidden = !undoFn;
+  if (undoFn) {
+    btn.onclick = async () => {
+      hideToast();
+      try { await undoFn(); await refresh(); } catch (err) { alert(err.message); refresh(); }
+    };
+  }
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hideToast, 5000);
@@ -482,6 +551,8 @@ $('#quick-add').addEventListener('submit', async (e) => {
     });
     $('#qa-title').value = '';
     $('#qa-due').value = '';
+    pendingQa = null;
+    try { localStorage.removeItem(QA_KEY); } catch {}
     await refresh();
   } catch (err) { alert(err.message); }
 });
@@ -533,6 +604,85 @@ $('#sort-select').addEventListener('change', (e) => {
   refresh().catch((err) => alert(err.message));
 });
 
+// ---------- 全局搜索 ----------
+
+let searchTimer = null;
+$('#search-input').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.q = $('#search-input').value.trim();
+    $('#search-clear').hidden = !$('#search-input').value;
+    refresh().catch((err) => alert(err.message));
+  }, 250);
+});
+
+$('#search-clear').addEventListener('click', () => {
+  $('#search-input').value = '';
+  state.q = '';
+  $('#search-clear').hidden = true;
+  refresh().catch((err) => alert(err.message));
+});
+
+// ---------- 键盘快捷键 ----------
+
+document.addEventListener('keydown', (e) => {
+  // Esc：Inspector → 字典卡片 → 学期卡片 → 考试卡片 → 删除选择 → 标签卡片 → 当天卡片 → 时间线浮层
+  if (e.key === 'Escape') {
+    if (!$('#inspector').hidden) closeInspector();
+    else if (!$('#opt-card').hidden) closeOptManager();
+    else if (!$('#sem-card').hidden) closeSemCard();
+    else if (!$('#exam-card').hidden) closeExamForm();
+    else if (!$('#exdel-card').hidden) closeExdel();
+    else if (!$('#tag-card').hidden) closeTagManager();
+    else if (!$('#day-panel').hidden) closeDayPanel();
+    else if (state.tlMode === 'overlay') setTlMode('rail');
+    return;
+  }
+  // ⌘K / Ctrl+K → 聚焦搜索
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (state.layout !== 'list') switchLayout('list');
+    setTimeout(() => $('#search-input').focus(), 60);
+    return;
+  }
+  const tn = (e.target.tagName || '').toLowerCase();
+  const typing = tn === 'input' || tn === 'textarea' || tn === 'select' || e.target.isContentEditable;
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!$('#inspector').hidden || !$('#tag-card').hidden || !$('#day-panel').hidden
+      || !$('#exam-card').hidden || !$('#opt-card').hidden || !$('#exdel-card').hidden
+      || !$('#sem-card').hidden) return;
+
+  if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); return; }
+  const k = e.key.toLowerCase();
+  if (k === 'n') {
+    e.preventDefault();
+    if (state.layout !== 'list') switchLayout('list');
+    if (state.view === 'exams') document.querySelector('#view-nav [data-view="today"]').click();
+    setTimeout(() => $('#qa-title').focus(), 60);
+  } else if (e.key >= '1' && e.key <= '6') {
+    const map = { 1: 'today', 2: 'week', 3: 'backlog', 4: 'done', 5: 'trash', 6: 'exams' };
+    document.querySelector(`#view-nav [data-view="${map[e.key]}"]`).click();
+  } else if (e.key === '0') {
+    document.querySelector('#view-nav [data-view="all"]').click();
+  } else if (k === 'l') {
+    if (state.layout !== 'list') switchLayout('list');
+  } else if (k === 'c') {
+    if (state.layout !== 'calendar') switchLayout('calendar');
+  }
+});
+
+// 列表行键盘导航：↑↓ 移动焦点，Space 完成，Enter 编辑
+$('#task-list').addEventListener('keydown', (e) => {
+  const row = e.target.closest('.row');
+  if (!row || row.classList.contains('trash-row')) return;
+  const rows = [...document.querySelectorAll('#task-list .row:not(.trash-row)')];
+  const i = rows.indexOf(row);
+  if (e.key === 'ArrowDown' && i >= 0 && i < rows.length - 1) { e.preventDefault(); rows[i + 1].focus(); }
+  else if (e.key === 'ArrowUp' && i > 0) { e.preventDefault(); rows[i - 1].focus(); }
+  else if (e.key === ' ') { e.preventDefault(); row.querySelector('.check').click(); }
+  else if (e.key === 'Enter') { e.preventDefault(); openInspector(row.dataset.id); }
+});
+
 // ---------- 视图切换（列表 / 日历） ----------
 
 function switchLayout(layout) {
@@ -541,6 +691,7 @@ function switchLayout(layout) {
   if (!isCal) closeDayPanel();
   $('.main').classList.toggle('cal-week', isCal && state.calMode === 'week');
   $('#list-view').hidden = isCal;
+  $('#exams-view').hidden = true;   // refresh 会按当前视图恢复
   $('#calendar-view').hidden = !isCal;
   $('#quick-add').hidden = isCal;
   $('#empty').hidden = true;
@@ -624,18 +775,89 @@ function renderTimeline(allTasks) {
   }
   if (noDate.length) html += tlNodeHtml('none', 'NO DATE · 无日期', noDate);
   $('#timeline').innerHTML = html || '<span class="side-none">暂无排期</span>';
+  renderRailMarks(overdue, byDate, noDate, today);
 }
+
+// 索引轨上的日期小方块（逾期=蓝 / 今天=黑 / 未来=灰 / 无日期=空心虚线）
+function renderRailMarks(overdue, byDate, noDate, today) {
+  const dates = Object.keys(byDate).sort();
+  const MAX_MARKS = 30;
+  let html = '';
+  if (overdue.length) {
+    html += `<span class="tl-mark overdue" title="已逾期 · ${overdue.filter((t) => !t.done).length} 条待办"></span>`;
+  }
+  for (const ds of dates.slice(0, MAX_MARKS)) {
+    const n = byDate[ds].filter((t) => !t.done).length;
+    const [, m, d] = ds.split('-');
+    html += `<span class="tl-mark ${ds === today ? 'today' : 'future'}" title="${Number(m)}/${Number(d)} · ${n} 条待办"></span>`;
+  }
+  if (noDate.length) {
+    html += `<span class="tl-mark nodate" title="无日期 · ${noDate.filter((t) => !t.done).length} 条"></span>`;
+  }
+  $('#tl-marks').innerHTML = html;
+  const more = $('#tl-rail-more');
+  more.hidden = dates.length <= MAX_MARKS;
+  more.textContent = `+${dates.length - MAX_MARKS}`;
+}
+
+// ---------- 时间线三态：索引轨 / 浮动 / 固定 ----------
+
+function setTlMode(mode) {
+  state.tlMode = mode;
+  const shell = $('.shell');
+  shell.classList.toggle('tl-pinned', mode === 'pinned');
+  shell.classList.toggle('tl-overlay', mode === 'overlay');
+  $('#tl-pin').classList.toggle('active', mode === 'pinned');
+  savePrefs();
+}
+
+$('#tl-rail').addEventListener('click', () => setTlMode('overlay'));
+$('#tl-rail').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTlMode('overlay'); }
+});
+$('#tl-collapse').addEventListener('click', () => setTlMode('rail'));
+$('#tl-pin').addEventListener('click', () => setTlMode(state.tlMode === 'pinned' ? 'rail' : 'pinned'));
+
+// 收起态：鼠标移到右侧自动浮动展开，移开延时收回（固定态 / 抽屉打开时不触发）
+const tlSide = $('.timeline-side');
+let tlHoverTimer = null;
+tlSide.addEventListener('mouseenter', () => {
+  clearTimeout(tlHoverTimer);
+  if (state.tlMode !== 'rail' || !$('#inspector').hidden) return;
+  setTlMode('overlay');
+});
+tlSide.addEventListener('mouseleave', () => {
+  if (state.tlMode !== 'overlay') return;
+  clearTimeout(tlHoverTimer);
+  tlHoverTimer = setTimeout(() => {
+    if (state.tlMode === 'overlay') setTlMode('rail');
+  }, 200);
+});
+
+// 浮动模式：点面板外自动收回
+document.addEventListener('click', (e) => {
+  if (state.tlMode !== 'overlay') return;
+  if (e.target.closest('#tl-panel') || e.target.closest('#tl-rail')) return;
+  setTlMode('rail');
+});
 
 function renderDueFilterBar() {
   const bar = $('#due-filter-bar');
-  if (!state.due) { bar.hidden = true; return; }
+  if (!state.due && !state.q) { bar.hidden = true; return; }
   const labels = { overdue: '已逾期', none: '无日期', today: '今天截止', week: '本周' };
-  $('#due-filter-label').textContent = `FILTER · ${labels[state.due] || state.due}${state.tag ? ` · #${state.tag}` : ''}`;
+  const parts = [];
+  if (state.q) parts.push(`SEARCH · “${state.q}”`);
+  if (state.due) parts.push(`FILTER · ${labels[state.due] || state.due}`);
+  if (state.tag) parts.push(`#${state.tag}`);
+  $('#due-filter-label').textContent = parts.join(' · ');
   bar.hidden = false;
 }
 
 $('#due-filter-clear').addEventListener('click', () => {
   state.due = '';
+  state.q = '';
+  $('#search-input').value = '';
+  $('#search-clear').hidden = true;
   refresh().catch((err) => alert(err.message));
 });
 
@@ -657,7 +879,10 @@ $('#timeline').addEventListener('click', (e) => {
 });
 
 async function locateTask(id) {
-  state.view = 'all'; state.tag = null; state.due = '';
+  state.view = 'all'; state.tag = null; state.due = ''; state.q = '';
+  $('#search-input').value = '';
+  $('#search-clear').hidden = true;
+  if (state.tlMode === 'overlay') setTlMode('rail');   // 收起浮层，露出高亮行
   if (state.layout !== 'list') switchLayout('list');
   await refresh();
   const row = document.querySelector(`#task-list .row[data-id="${id}"]`);
@@ -681,9 +906,11 @@ $('#timeline').addEventListener('mouseover', (e) => {
     ${t.notes ? `<div class="pv-notes">${escapeHtml(t.notes)}</div>` : ''}
     <div class="pv-meta">P${t.priority}${t.tag ? ` · #${escapeHtml(t.tag)}` : ''}${t.due_date ? ` · DUE ${t.due_date}${t.due_time ? ' ' + t.due_time : ''}` : ''}${subs.length ? ` · 子任务 ${subs.filter((s) => s.done).length}/${subs.length}` : ''}${t.done ? ' · 已完成' : ''}</div>`;
   const r = btn.getBoundingClientRect();
+  const pr = $('#tl-panel').getBoundingClientRect();
   const PV_W = 250;
-  let left = r.right + 10;
-  if (left + PV_W > window.innerWidth - 8) left = Math.max(8, r.left - PV_W - 10);
+  // 时间线在右侧：预览卡优先放到面板左侧，避免被面板遮挡
+  let left = pr.left - PV_W - 12;
+  if (left < 8) left = Math.min(Math.max(8, r.right + 10), window.innerWidth - PV_W - 8);
   pv.style.left = `${left}px`;
   pv.style.top = `${Math.min(Math.max(8, r.top - 8), window.innerHeight - 170)}px`;
   pv.hidden = false;
@@ -693,6 +920,7 @@ $('#timeline').addEventListener('mouseleave', () => { $('#tl-preview').hidden = 
 // ---------- 右侧编辑抽屉 Inspector ----------
 
 let inspSubs = [];
+let inspDirty = false;   // 抽屉里有未保存修改
 
 function renderInspSubs() {
   $('#sub-list').innerHTML = inspSubs.map((s, i) => `
@@ -716,25 +944,24 @@ function openInspector(id) {
   $('#ed-time').value = t.due_time || '';
   inspSubs = parseSubs(t.subtasks).map((s) => ({ text: s.text, done: s.done ? 1 : 0 }));
   renderInspSubs();
+  inspDirty = false;
   $('#inspector').hidden = false;
   requestAnimationFrame(() => $('#inspector').classList.add('open'));
   $('#scrim').hidden = false;
 }
 
-function closeInspector() {
+function closeInspector(force) {
+  if (force !== true && inspDirty && !confirm('抽屉中有未保存的修改，确定关闭？')) return;
+  inspDirty = false;
   $('#inspector').classList.remove('open');
   $('#scrim').hidden = true;
   setTimeout(() => { $('#inspector').hidden = true; }, 220);
 }
 
-$('#insp-close').addEventListener('click', closeInspector);
-$('#scrim').addEventListener('click', closeInspector);
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if (!$('#inspector').hidden) closeInspector();
-  else if (!$('#tag-card').hidden) closeTagManager();
-  else if (!$('#day-panel').hidden) closeDayPanel();
-});
+$('#insp-form').addEventListener('input', () => { inspDirty = true; });
+
+$('#insp-close').addEventListener('click', () => closeInspector());
+$('#scrim').addEventListener('click', () => closeInspector());
 
 $('#insp-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -752,6 +979,7 @@ $('#insp-form').addEventListener('submit', async (e) => {
         subtasks: inspSubs,
       }),
     });
+    inspDirty = false;
     closeInspector();
     await refresh();
   } catch (err) { alert(err.message); }
@@ -763,7 +991,7 @@ $('#ed-delete').addEventListener('click', async () => {
   if (!confirm(`删除任务「${t ? t.title : ''}」？\n删除后会移入垃圾桶，可随时找回。`)) return;
   try {
     await api(`/api/tasks/${id}`, { method: 'DELETE' });
-    closeInspector();
+    closeInspector(true);
     showToast(`已将「${t ? t.title : '任务'}」移入垃圾桶`,
       () => api(`/api/tasks/${id}/restore`, { method: 'POST' }));
     await refresh();
@@ -774,8 +1002,8 @@ $('#sub-list').addEventListener('click', (e) => {
   const item = e.target.closest('.sub-item');
   if (!item) return;
   const i = Number(item.dataset.i);
-  if (e.target.closest('.sub-check')) { inspSubs[i].done = inspSubs[i].done ? 0 : 1; renderInspSubs(); }
-  else if (e.target.closest('.sub-del')) { inspSubs.splice(i, 1); renderInspSubs(); }
+  if (e.target.closest('.sub-check')) { inspSubs[i].done = inspSubs[i].done ? 0 : 1; inspDirty = true; renderInspSubs(); }
+  else if (e.target.closest('.sub-del')) { inspSubs.splice(i, 1); inspDirty = true; renderInspSubs(); }
 });
 
 function addSub() {
@@ -783,11 +1011,526 @@ function addSub() {
   if (!v || inspSubs.length >= 50) return;
   inspSubs.push({ text: v, done: 0 });
   $('#sub-input').value = '';
+  inspDirty = true;
   renderInspSubs();
 }
 $('#sub-add-btn').addEventListener('click', addSub);
 $('#sub-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); addSub(); }
+});
+
+// ---------- 考试安排模块 ----------
+
+function addMinutesToTime(hhmm, mins) {
+  const [h, m] = hhmm.split(':').map(Number);
+  let t = h * 60 + m + mins;
+  t = ((t % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
+}
+
+function timeDiffMinutes(a, b) {
+  const [ah, am] = a.split(':').map(Number);
+  const [bh, bm] = b.split(':').map(Number);
+  let d = (bh * 60 + bm) - (ah * 60 + am);
+  if (d <= 0) d += 1440;   // 跨天按次日算
+  return d;
+}
+
+function examRowHtml(x) {
+  const invs = [x.inv_a, x.inv_b].filter(Boolean).join(' / ') || '待定';
+  const place = [x.campus, x.room].filter(Boolean).join(' · ') || '地点待定';
+  return `
+    <li class="row exam-row" data-id="${x.id}">
+      <span class="ex-time tabular">${x.start_time}–${x.end_time}</span>
+      <span class="row-title">${escapeHtml(x.subject)}</span>
+      <span class="row-meta">
+        <span class="m-tag">${escapeHtml(place)}</span>
+        <i class="m-dot">·</i><span class="m-inv">监考 ${escapeHtml(invs)}</span>
+        ${x.department ? `<i class="m-dot">·</i><span class="m-dept">${escapeHtml(x.department)}</span>` : ''}
+        ${x.teacher ? `<i class="m-dot">·</i><span class="m-teacher">任课 ${escapeHtml(x.teacher)}</span>` : ''}
+        ${x.task_id ? `<button type="button" class="txt-btn boxed ex-locate" data-task="${x.task_id}">关联任务</button>` : ''}
+      </span>
+    </li>`;
+}
+
+function examTrashRowHtml(x) {
+  return `
+    <li class="row trash-row" data-id="${x.id}">
+      <span class="trash-mark" aria-hidden="true">✕</span>
+      <span class="row-title">${escapeHtml(x.subject)} <span class="m-due tabular">${x.exam_date} ${x.start_time}–${x.end_time}</span></span>
+      <span class="trash-actions">
+        <button type="button" class="txt-btn boxed exr-restore">恢复 RESTORE</button>
+        <button type="button" class="txt-btn boxed exr-del">彻底删除</button>
+      </span>
+    </li>`;
+}
+
+function renderExams() {
+  const q = state.q.toLowerCase();
+  let exams = latestExams;
+  if (q) {
+    exams = exams.filter((x) => [x.subject, x.teacher, x.inv_a, x.inv_b, x.room, x.campus, x.department]
+      .some((v) => (v || '').toLowerCase().includes(q)));
+    const sc = $('#search-count');
+    sc.textContent = `${exams.length} 场匹配`;
+    sc.hidden = false;
+  }
+  const today = todayStr();
+  const byDate = {};
+  for (const x of exams) (byDate[x.exam_date] = byDate[x.exam_date] || []).push(x);
+  const dates = Object.keys(byDate).sort();
+
+  const cur = semesterForDate(todayStr());
+  const semLabel = cur ? `${cur.sem.name} · 今天第 ${cur.week} 教学周` : '未设置学期';
+  let html = `<div class="ex-toolbar">
+      <span class="ex-kicker">EXAMS <i>/ 考试安排 · 共 ${latestExams.length} 场</i></span>
+      <span class="ex-semester tabular">${escapeHtml(semLabel)}</span>
+      <span class="ex-toolbar-actions">
+        <button class="txt-btn boxed" id="sem-manage" type="button">学期设置</button>
+        <button class="btn-solid sm" id="exam-add" type="button">＋ 新增考试</button>
+      </span>
+    </div>`;
+  if (!dates.length) {
+    html += '<div class="empty">— EMPTY —<br>暂无考试安排</div>';
+  }
+  let no = 0;
+  for (const ds of dates) {
+    no++;
+    const [y, m, d] = ds.split('-').map(Number);
+    const past = ds < today;
+    const sw = semesterForDate(ds);
+    html += `<div class="sec">
+      <div class="sec-head${past ? ' past' : ''}">
+        <span class="sec-no tabular">${pad(no)}</span>
+        <span class="sec-en">${ds === today ? 'TODAY · ' : ''}${WD_EN[new Date(y, m - 1, d).getDay()]} ${m}/${d}</span>
+        <span class="sec-zh">${sw ? `第 ${sw.week} 教学周 · ` : ''}${past ? '已结束' : '考试日'}</span>
+        <span class="sec-count tabular">${byDate[ds].length} 场</span>
+      </div>
+      <ul class="sec-rows task-rows">${byDate[ds].map(examRowHtml).join('')}</ul>
+    </div>`;
+  }
+  html += `<div class="list-tail"><button type="button" id="exam-trash-toggle" class="txt-btn boxed">考试垃圾桶 EXAM TRASH</button></div>
+    <ul id="exam-trash-list" class="task-rows" hidden></ul>`;
+  $('#exams-view').innerHTML = html;
+}
+
+let examTrashCache = {};
+
+async function toggleExamTrash(forceOpen) {
+  const list = $('#exam-trash-list');
+  if (!list) return;
+  if (!forceOpen && !list.hidden) { list.hidden = true; return; }
+  const rows = await api('/api/exams?view=trash');
+  examTrashCache = {};
+  rows.forEach((x) => { examTrashCache[x.id] = x; });
+  list.innerHTML = rows.map(examTrashRowHtml).join('') || '<li class="day-none">垃圾桶是空的</li>';
+  list.hidden = false;
+}
+
+$('#exams-view').addEventListener('click', async (e) => {
+  try {
+    if (e.target.closest('#exam-add')) { openExamForm(null); return; }
+    if (e.target.closest('#sem-manage')) { openSemCard(); return; }
+    const loc = e.target.closest('.ex-locate');
+    if (loc) { locateTask(loc.dataset.task); return; }
+    const trRow = e.target.closest('#exam-trash-list .row');
+    if (trRow) {
+      const id = trRow.dataset.id;
+      if (e.target.closest('.exr-restore')) {
+        await api(`/api/exams/${id}/restore`, { method: 'POST' });
+        showToast('已恢复考试', () => api(`/api/exams/${id}`, { method: 'DELETE' }));
+        await refresh();
+        await toggleExamTrash(true);
+      } else if (e.target.closest('.exr-del')) {
+        const x = examTrashCache[id];
+        if (!confirm(`彻底删除考试「${x ? x.subject : ''}」？此操作不可恢复`)) return;
+        await api(`/api/exams-trash/${id}`, { method: 'DELETE' });
+        await toggleExamTrash(true);
+      }
+      return;
+    }
+    if (e.target.closest('#exam-trash-toggle')) { await toggleExamTrash(); return; }
+    const row = e.target.closest('.exam-row');
+    if (row) openExamForm(Number(row.dataset.id));
+  } catch (err) { alert(err.message); refresh(); }
+});
+
+// ---------- 考试表单卡片 ----------
+
+let optCache = [];   // 字典选项 [{kind,name,count}]
+
+function fillOptionSelects() {
+  for (const [sel, kind] of [['#ex-campus', 'campus'], ['#ex-dept', 'department']]) {
+    const cur = $(sel).value;
+    const names = optCache.filter((o) => o.kind === kind).map((o) => o.name);
+    $(sel).innerHTML = '<option value="">未选择</option>' +
+      names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+    if (names.includes(cur)) $(sel).value = cur;
+  }
+}
+
+function syncInvA() {
+  const on = $('#ex-a-is-teacher').checked;
+  $('#ex-inv-a').disabled = on;
+  if (on) $('#ex-inv-a').value = $('#ex-teacher').value;
+}
+
+function syncExamEnd() {
+  const start = $('#ex-start').value;
+  const dur = Number($('#ex-dur').value);
+  if (start && dur > 0) $('#ex-end').value = addMinutesToTime(start, dur);
+}
+
+function updateExWeekHint() {
+  const ds = $('#ex-date').value;
+  const w = ds ? semesterForDate(ds) : null;
+  $('#ex-week-hint').textContent = w ? `第 ${w.week} 教学周` : (ds ? '不在学期内' : '');
+}
+
+async function openExamForm(id) {
+  const x = id ? latestExams.find((e) => e.id === Number(id)) : null;
+  $('#exam-card-title').innerHTML = x ? 'EXAM <i>/ 编辑考试</i>' : 'EXAM <i>/ 新增考试</i>';
+  $('#ex-delete').hidden = !x;
+  $('#ex-id').value = x ? x.id : '';
+  try { optCache = await api('/api/options'); } catch { optCache = []; }
+  $('#ex-subject').value = x ? x.subject : '';
+  $('#ex-teacher').value = x ? x.teacher : '';
+  $('#ex-date').value = x ? x.exam_date : '';
+  $('#ex-start').value = x ? x.start_time : '';
+  $('#ex-dur').value = x ? x.duration_min : 110;
+  $('#ex-room').value = x ? x.room : '';
+  $('#ex-inv-b').value = x ? x.inv_b : '';
+  $('#ex-a-is-teacher').checked = x ? !!x.a_is_teacher : false;
+  $('#ex-inv-a').value = x ? x.inv_a : '';
+  $('#ex-arrive').value = x ? x.arrive_min : 20;
+  $('#ex-priority').value = x ? x.priority : 2;
+  $('#ex-notes').value = x ? x.notes : '';
+  $('#ex-end').value = x ? x.end_time : '';
+  fillOptionSelects();
+  $('#ex-campus').value = x ? x.campus : '';
+  $('#ex-dept').value = x ? x.department : '';
+  $('#ex-task-link').textContent = x && x.task_id
+    ? `已关联任务 #${x.task_id} · 保存后同步标题与时间`
+    : '保存后自动生成监考任务（#考试 标签）';
+  syncInvA();
+  updateExWeekHint();
+  $('#exam-card').hidden = false;
+  $('#exam-scrim').hidden = false;
+  $('#ex-subject').focus();
+}
+
+function closeExamForm() {
+  $('#exam-card').hidden = true;
+  $('#exam-scrim').hidden = true;
+}
+
+$('#exam-card-close').addEventListener('click', closeExamForm);
+$('#exam-scrim').addEventListener('click', closeExamForm);
+$('#ex-cancel').addEventListener('click', closeExamForm);
+$('#ex-a-is-teacher').addEventListener('change', syncInvA);
+$('#ex-teacher').addEventListener('input', () => { if ($('#ex-a-is-teacher').checked) syncInvA(); });
+$('#ex-start').addEventListener('input', syncExamEnd);
+$('#ex-dur').addEventListener('input', syncExamEnd);
+$('#ex-date').addEventListener('input', updateExWeekHint);
+$('#ex-end').addEventListener('input', () => {
+  if ($('#ex-start').value && $('#ex-end').value) {
+    $('#ex-dur').value = timeDiffMinutes($('#ex-start').value, $('#ex-end').value);
+  }
+});
+
+$('#exam-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('#ex-id').value;
+  const body = {
+    subject: $('#ex-subject').value.trim(),
+    teacher: $('#ex-teacher').value.trim(),
+    exam_date: $('#ex-date').value,
+    start_time: $('#ex-start').value,
+    duration_min: Number($('#ex-dur').value) || 110,
+    end_time: $('#ex-end').value || null,
+    campus: $('#ex-campus').value,
+    room: $('#ex-room').value.trim(),
+    department: $('#ex-dept').value,
+    inv_a: $('#ex-inv-a').value.trim(),
+    inv_b: $('#ex-inv-b').value.trim(),
+    a_is_teacher: $('#ex-a-is-teacher').checked ? 1 : 0,
+    arrive_min: Number($('#ex-arrive').value || 0),
+    priority: Number($('#ex-priority').value),
+    notes: $('#ex-notes').value,
+  };
+  if (!body.subject || !body.exam_date || !body.start_time) { alert('科目、考试日期、开始时间为必填'); return; }
+  if (body.inv_a && body.inv_b && body.inv_a === body.inv_b
+      && !confirm('监考甲和监考乙是同一人，确定保存？')) return;
+  try {
+    if (id) await api(`/api/exams/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+    else await api('/api/exams', { method: 'POST', body: JSON.stringify(body) });
+    closeExamForm();
+    showToast(id ? '考试已更新，关联任务已同步' : '考试已保存，监考任务已生成');
+    await refresh();
+  } catch (err) { alert(err.message); }
+});
+
+// ---------- 删除考试（三选卡片） ----------
+
+let deletingExam = null;
+
+$('#ex-delete').addEventListener('click', () => {
+  const x = latestExams.find((e) => e.id === Number($('#ex-id').value));
+  if (!x) return;
+  deletingExam = x;
+  closeExamForm();
+  $('#exdel-text').textContent = `将删除考试「${x.subject}」（${x.exam_date} ${x.start_time}–${x.end_time}）。关联任务如何处理？`;
+  $('#exdel-both').hidden = !x.task_id;
+  $('#exdel-card').hidden = false;
+  $('#exdel-scrim').hidden = false;
+});
+
+function closeExdel() {
+  $('#exdel-card').hidden = true;
+  $('#exdel-scrim').hidden = true;
+  deletingExam = null;
+}
+
+async function doExamDelete(alsoTask) {
+  const x = deletingExam;
+  if (!x) return;
+  closeExdel();
+  try {
+    await api(`/api/exams/${x.id}?task=${alsoTask ? 1 : 0}`, { method: 'DELETE' });
+    showToast(alsoTask && x.task_id ? '考试与关联任务已移入垃圾桶' : '考试已移入垃圾桶', async () => {
+      await api(`/api/exams/${x.id}/restore`, { method: 'POST' });
+      if (alsoTask && x.task_id) await api(`/api/tasks/${x.task_id}/restore`, { method: 'POST' }).catch(() => {});
+    });
+    await refresh();
+  } catch (err) { alert(err.message); refresh(); }
+}
+
+$('#exdel-both').addEventListener('click', () => doExamDelete(true));
+$('#exdel-only').addEventListener('click', () => doExamDelete(false));
+$('#exdel-cancel').addEventListener('click', closeExdel);
+$('#exdel-scrim').addEventListener('click', closeExdel);
+
+// ---------- 字典管理（校区 / 开课院系） ----------
+
+let optKind = 'campus';
+
+$('#exam-card').addEventListener('click', (e) => {
+  const btn = e.target.closest('.opt-manage');
+  if (!btn) return;
+  openOptManager(btn.dataset.kind);
+});
+
+async function openOptManager(kind) {
+  optKind = kind;
+  $('#opt-card-title').innerHTML = kind === 'campus'
+    ? 'CAMPUS <i>/ 校区管理</i>'
+    : 'DEPT <i>/ 开课院系管理</i>';
+  $('#opt-new-input').value = '';
+  $('#opt-card').hidden = false;
+  $('#opt-scrim').hidden = false;
+  await loadOptManager();
+}
+
+function closeOptManager() {
+  $('#opt-card').hidden = true;
+  $('#opt-scrim').hidden = true;
+  fillOptionSelects();
+}
+
+async function loadOptManager() {
+  const opts = await api(`/api/options?kind=${optKind}`);
+  optCache = optCache.filter((o) => o.kind !== optKind).concat(opts);
+  $('#opt-rows').innerHTML = opts.map((o) => `
+    <li class="tag-row" data-name="${escapeHtml(o.name)}">
+      <span class="tag-name">${escapeHtml(o.name)}</span>
+      <span class="tag-count tabular">${o.count} 场在用</span>
+      <span class="tag-row-actions">
+        <button type="button" class="txt-btn opt-rename">改名</button>
+        <button type="button" class="txt-btn opt-del">删除</button>
+      </span>
+    </li>`).join('') || '<li class="tag-none">暂无选项，在上方添加</li>';
+  fillOptionSelects();
+}
+
+$('#opt-card-close').addEventListener('click', closeOptManager);
+$('#opt-scrim').addEventListener('click', closeOptManager);
+
+$('#opt-add-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#opt-new-input').value.trim();
+  if (!name) return;
+  try {
+    await api('/api/options', { method: 'POST', body: JSON.stringify({ kind: optKind, name }) });
+    $('#opt-new-input').value = '';
+    await loadOptManager();
+  } catch (err) { alert(err.message); }
+});
+
+$('#opt-rows').addEventListener('click', async (e) => {
+  const row = e.target.closest('.tag-row');
+  if (!row) return;
+  const name = row.dataset.name;
+  try {
+    if (e.target.closest('.opt-rename')) {
+      row.innerHTML = `
+        <input type="text" class="tag-rename-input" maxlength="50" value="${escapeHtml(name)}">
+        <span class="tag-row-actions">
+          <button type="button" class="txt-btn opt-rename-save">保存</button>
+          <button type="button" class="txt-btn opt-rename-cancel">取消</button>
+        </span>`;
+      const input = row.querySelector('.tag-rename-input');
+      input.focus();
+      input.select();
+    } else if (e.target.closest('.opt-rename-cancel')) {
+      await loadOptManager();
+    } else if (e.target.closest('.opt-rename-save')) {
+      const newName = row.querySelector('.tag-rename-input').value.trim();
+      if (!newName || newName === name) { await loadOptManager(); return; }
+      await api(`/api/options/${optKind}/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ name: newName }) });
+      showToast(`已改为「${newName}」，关联考试已同步`, async () => {
+        await api(`/api/options/${optKind}/${encodeURIComponent(newName)}`, { method: 'PUT', body: JSON.stringify({ name }) });
+      });
+      await loadOptManager();
+      await refresh();
+    } else if (e.target.closest('.opt-del')) {
+      const affected = latestExams.filter((x) => (optKind === 'campus' ? x.campus : x.department) === name);
+      const msg = affected.length
+        ? `删除该选项？${affected.length} 场考试的此字段将被清空（可撤销）`
+        : '删除该选项？';
+      if (!confirm(msg)) return;
+      await api(`/api/options/${optKind}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      showToast(`已删除选项「${name}」`, async () => {
+        await api('/api/options', { method: 'POST', body: JSON.stringify({ kind: optKind, name }) }).catch(() => {});
+        for (const x of affected) {
+          await api(`/api/exams/${x.id}`, { method: 'PUT', body: JSON.stringify(optKind === 'campus' ? { campus: name } : { department: name }) });
+        }
+      });
+      await loadOptManager();
+      await refresh();
+    }
+  } catch (err) { alert(err.message); loadOptManager(); }
+});
+
+$('#opt-rows').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.classList.contains('tag-rename-input')) {
+    e.preventDefault();
+    e.target.closest('.tag-row').querySelector('.opt-rename-save').click();
+  }
+});
+
+// ---------- 学期设置 ----------
+
+function mondayOfThisWeek() {
+  const dow = (new Date().getDay() + 6) % 7;
+  return addDaysStr(todayStr(), -dow);
+}
+
+function semesterNameClient(ds, weeks) {
+  const [y, m] = ds.split('-').map(Number);
+  const name = m >= 7 ? `${y}-${y + 1}学年第一学期` : `${y - 1}-${y}学年第二学期`;
+  const end = addDaysStr(ds, weeks * 7 - 1);
+  return { name, end };
+}
+
+function updateSemPreview() {
+  const ds = $('#sem-new-start').value;
+  const el = $('#sem-preview');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds || '')) { el.textContent = ''; return; }
+  const weeks = Number($('#sem-new-weeks').value) || 20;
+  const { name, end } = semesterNameClient(ds, weeks);
+  el.textContent = `→ ${name} · ${ds} 至 ${end} · 共 ${weeks} 周`;
+}
+
+function renderSemRows() {
+  const cur = semesterForDate(todayStr());
+  $('#sem-rows').innerHTML = latestSemesters.map((s) => {
+    const { end } = semesterNameClient(s.start_date, s.weeks);
+    const isCur = cur && cur.sem.id === s.id;
+    return `<li class="tag-row sem-row ${isCur ? 'current' : ''}" data-id="${s.id}">
+      <span class="tag-name">${escapeHtml(s.name)}${isCur ? '<b class="sem-cur">当前</b>' : ''}</span>
+      <span class="tag-count tabular">${s.start_date} – ${end} · ${s.weeks} 周${isCur ? ` · 今天第 ${cur.week} 周` : ''}</span>
+      <span class="tag-row-actions">
+        <button type="button" class="txt-btn sem-edit">修改</button>
+        <button type="button" class="txt-btn tag-del sem-del">删除</button>
+      </span>
+    </li>`;
+  }).join('') || '<li class="tag-none">暂无学期，在上方添加</li>';
+}
+
+function openSemCard() {
+  if (!$('#sem-new-start').value) $('#sem-new-start').value = mondayOfThisWeek();
+  updateSemPreview();
+  renderSemRows();
+  $('#sem-card').hidden = false;
+  $('#sem-scrim').hidden = false;
+}
+
+function closeSemCard() {
+  $('#sem-card').hidden = true;
+  $('#sem-scrim').hidden = true;
+  refresh().catch((err) => alert(err.message));
+}
+
+$('#sem-card-close').addEventListener('click', closeSemCard);
+$('#sem-scrim').addEventListener('click', closeSemCard);
+$('#sem-new-start').addEventListener('input', updateSemPreview);
+$('#sem-new-weeks').addEventListener('input', updateSemPreview);
+
+$('#sem-add-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/semesters', {
+      method: 'POST',
+      body: JSON.stringify({ start_date: $('#sem-new-start').value, weeks: Number($('#sem-new-weeks').value) || 20 }),
+    });
+    showToast('学期已添加');
+    latestSemesters = await api('/api/semesters');
+    renderSemRows();
+    updateSemPreview();
+  } catch (err) { alert(err.message); }
+});
+
+$('#sem-rows').addEventListener('click', async (e) => {
+  const row = e.target.closest('.sem-row');
+  if (!row) return;
+  const id = row.dataset.id;
+  const s = latestSemesters.find((x) => String(x.id) === String(id));
+  if (!s) return;
+  try {
+    if (e.target.closest('.sem-edit')) {
+      row.innerHTML = `
+        <span class="sem-edit-fields">
+          <input type="date" class="sem-edit-start" value="${s.start_date}">
+          <input type="number" class="sem-edit-weeks" value="${s.weeks}" min="1" max="40">
+        </span>
+        <span class="tag-row-actions">
+          <button type="button" class="txt-btn sem-save">保存</button>
+          <button type="button" class="txt-btn sem-cancel">取消</button>
+        </span>`;
+    } else if (e.target.closest('.sem-cancel')) {
+      renderSemRows();
+    } else if (e.target.closest('.sem-save')) {
+      const start = row.querySelector('.sem-edit-start').value;
+      const weeks = Number(row.querySelector('.sem-edit-weeks').value) || 20;
+      await api(`/api/semesters/${id}`, { method: 'PUT', body: JSON.stringify({ start_date: start, weeks }) });
+      showToast('学期已更新');
+      latestSemesters = await api('/api/semesters');
+      renderSemRows();
+    } else if (e.target.closest('.sem-del')) {
+      const used = latestExams.filter((x) => {
+        const w = semesterForDate(x.exam_date);
+        return w && w.sem.id === s.id;
+      }).length;
+      const msg = used ? `删除「${s.name}」？${used} 场考试将不再显示教学周` : `删除「${s.name}」？`;
+      if (!confirm(msg)) return;
+      await api(`/api/semesters/${id}`, { method: 'DELETE' });
+      showToast(`已删除「${s.name}」`, async () => {
+        await api('/api/semesters', { method: 'POST', body: JSON.stringify({ start_date: s.start_date, weeks: s.weeks }) });
+      });
+      latestSemesters = await api('/api/semesters');
+      renderSemRows();
+    }
+  } catch (err) { alert(err.message); renderSemRows(); }
 });
 
 // ---------- 日历视图 ----------
@@ -934,4 +1677,75 @@ $('#day-add').addEventListener('submit', async (e) => {
   } catch (err) { alert(err.message); }
 });
 
-refresh().catch((err) => alert('加载失败: ' + err.message));
+// ---------- 草稿保护与偏好持久化 ----------
+
+const QA_KEY = 'tasklist-quickadd-draft-v1';
+const PREFS_KEY = 'tasklist-prefs-v1';
+let pendingQa = null;   // 标签/优先级下拉在选项构建后再恢复
+
+function saveQuickDraft() {
+  try {
+    localStorage.setItem(QA_KEY, JSON.stringify({
+      title: $('#qa-title').value,
+      due: $('#qa-due').value,
+      tag: $('#qa-tag').value,
+      priority: $('#qa-priority').value,
+    }));
+  } catch {}
+}
+
+function loadQuickDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(QA_KEY) || 'null');
+    if (!d || !d.title) return;
+    $('#qa-title').value = d.title;
+    if (d.due) $('#qa-due').value = d.due;
+    pendingQa = d;
+  } catch {}
+}
+
+['input', 'change'].forEach((ev) => $('#quick-add').addEventListener(ev, saveQuickDraft));
+
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      view: state.view, layout: state.layout, sort: state.sort, calMode: state.calMode,
+      tlMode: state.tlMode === 'pinned' ? 'pinned' : 'rail',   // 浮动态不持久化
+    }));
+  } catch {}
+}
+
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null');
+    if (!p) return;
+    if (['today', 'week', 'backlog', 'done', 'trash', 'exams', 'all'].includes(p.view)) state.view = p.view;
+    if (['list', 'calendar'].includes(p.layout)) state.layout = p.layout;
+    if (['section', 'priority', 'due', 'created', 'manual'].includes(p.sort)) state.sort = p.sort;
+    if (['month', 'week'].includes(p.calMode)) state.calMode = p.calMode;
+    if (p.tlMode === 'pinned') state.tlMode = 'pinned';
+  } catch {}
+}
+
+// ---------- 启动 ----------
+
+function init() {
+  loadPrefs();
+  loadQuickDraft();
+  $('#sort-select').value = state.sort;
+  setTlMode(state.tlMode);
+  if (state.layout === 'calendar') {
+    switchLayout('calendar');   // 内部会 refresh
+  } else {
+    document.querySelectorAll('#layout-toggle .txt-btn')
+      .forEach((b) => b.classList.toggle('active', b.dataset.layout === 'list'));
+    refresh().catch((err) => alert('加载失败: ' + err.message));
+  }
+  // 每分钟静默刷新，保持倒计时提示准确（页面隐藏或弹窗打开时跳过）
+  setInterval(() => {
+    if (document.hidden || !$('#inspector').hidden || !$('#tag-card').hidden) return;
+    refresh().catch(() => {});
+  }, 60000);
+}
+
+init();

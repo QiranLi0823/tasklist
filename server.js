@@ -81,7 +81,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // 列表：?view=all|today|week|backlog|done 或 ?status=&due= & tag=xxx & sort=priority|due|created|manual
 app.get('/api/tasks', (req, res) => {
-  const { status = 'all', tag, due, sort = 'priority', view } = req.query;
+  const { status = 'all', tag, due, sort = 'priority', view, q } = req.query;
   const where = [];
   const params = {};
   const today = localToday();
@@ -113,6 +113,10 @@ app.get('/api/tasks', (req, res) => {
     }
   }
   if (tag) { where.push('tag = @tag'); params.tag = tag; }
+  if (q && String(q).trim()) {
+    where.push('(title LIKE @q OR notes LIKE @q OR tag LIKE @q)');
+    params.q = `%${String(q).trim()}%`;
+  }
 
   const orders = {
     priority: `done ASC, priority ASC, CASE WHEN due_date IS NULL THEN 1 ELSE 0 END, due_date ASC, id DESC`,
@@ -325,6 +329,376 @@ app.delete('/api/trash/:id', (req, res) => {
 app.delete('/api/trash', (req, res) => {
   const info = db.prepare(`DELETE FROM tasks WHERE deleted_at IS NOT NULL`).run();
   res.json({ ok: true, deleted: info.changes });
+});
+
+// ═══════════ 考试安排模块 ═══════════
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS exams (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject      TEXT NOT NULL,
+    teacher      TEXT NOT NULL DEFAULT '',
+    exam_date    TEXT NOT NULL,               -- YYYY-MM-DD
+    start_time   TEXT NOT NULL,               -- HH:MM
+    duration_min INTEGER NOT NULL DEFAULT 110,
+    end_time     TEXT NOT NULL,               -- HH:MM（自动算，可改）
+    campus       TEXT NOT NULL DEFAULT '',
+    room         TEXT NOT NULL DEFAULT '',
+    inv_a        TEXT NOT NULL DEFAULT '',    -- 监考甲
+    inv_b        TEXT NOT NULL DEFAULT '',    -- 监考乙
+    a_is_teacher INTEGER NOT NULL DEFAULT 0,  -- 监考甲=任课老师
+    department   TEXT NOT NULL DEFAULT '',    -- 开课院系
+    arrive_min   INTEGER NOT NULL DEFAULT 20, -- 任务提前量（分钟）
+    priority     INTEGER NOT NULL DEFAULT 2,  -- 同步任务的优先级
+    task_id      INTEGER,                     -- 关联任务
+    notes        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at   TEXT
+  );
+  CREATE TABLE IF NOT EXISTS options (
+    kind       TEXT NOT NULL,                 -- campus | department
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, name)
+  );
+`);
+
+function addDaysSrv(base, n) {
+  const [y, m, d] = base.split('-').map(Number);
+  return fmtDate(new Date(y, m - 1, d + n));
+}
+function timeToMin(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+function minToTime(t) {
+  t = ((t % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
+}
+function examTaskTitle(x) {
+  const invs = [x.inv_a, x.inv_b].filter(Boolean).join('/');
+  return invs ? `监考（${invs}）：${x.subject}` : `监考：${x.subject}`;
+}
+function examTaskDue(x) {
+  let t = timeToMin(x.start_time) - (Number(x.arrive_min) || 0);
+  let date = x.exam_date;
+  if (t < 0) { t += 1440; date = addDaysSrv(date, -1); }
+  return { due_date: date, due_time: minToTime(t) };
+}
+
+// 同步关联任务：有则更新标题/时间/优先级，无则创建（打 #考试 标签）
+function syncExamTask(x) {
+  const title = examTaskTitle(x);
+  const { due_date, due_time } = examTaskDue(x);
+  let task = x.task_id ? db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(x.task_id) : null;
+  if (task && task.deleted_at) task = null;   // 任务在垃圾桶则不复活
+  if (task) {
+    db.prepare(
+      `UPDATE tasks SET title=?, due_date=?, due_time=?, priority=?, updated_at=datetime('now') WHERE id=?`
+    ).run(title, due_date, due_time, x.priority, task.id);
+    return task.id;
+  }
+  const info = db.prepare(
+    `INSERT INTO tasks (title, tag, priority, due_date, due_time, sort_order)
+     VALUES (@title, '考试', @priority, @due_date, @due_time,
+             COALESCE((SELECT MAX(sort_order) FROM tasks), 0) + 1)`
+  ).run({ title, priority: x.priority, due_date, due_time });
+  db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES ('考试')`).run();
+  return info.lastInsertRowid;
+}
+
+function validateExam(b, partial) {
+  const errors = [];
+  if (!partial || b.subject !== undefined) {
+    if (typeof b.subject !== 'string' || !b.subject.trim()) errors.push('subject 必填');
+    else if (b.subject.trim().length > 100) errors.push('subject 过长（≤100）');
+  }
+  if (!partial || b.exam_date !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.exam_date || '')) errors.push('exam_date 格式须为 YYYY-MM-DD');
+  }
+  if (!partial || b.start_time !== undefined) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.start_time || '')) errors.push('start_time 格式须为 HH:MM');
+  }
+  if (b.end_time !== undefined && b.end_time !== null && b.end_time !== ''
+      && !/^([01]\d|2[0-3]):[0-5]\d$/.test(b.end_time)) errors.push('end_time 格式须为 HH:MM');
+  if (b.duration_min !== undefined && (!Number.isInteger(Number(b.duration_min))
+      || Number(b.duration_min) < 10 || Number(b.duration_min) > 600)) errors.push('duration_min 须为 10-600 整数');
+  if (b.arrive_min !== undefined && (!Number.isInteger(Number(b.arrive_min))
+      || Number(b.arrive_min) < 0 || Number(b.arrive_min) > 240)) errors.push('arrive_min 须为 0-240 整数');
+  if (b.priority !== undefined && ![1, 2, 3].includes(Number(b.priority))) errors.push('priority 须为 1/2/3');
+  for (const f of ['teacher', 'campus', 'room', 'inv_a', 'inv_b', 'department']) {
+    if (b[f] !== undefined && String(b[f]).length > 50) errors.push(`${f} 过长（≤50）`);
+  }
+  if (b.notes !== undefined && String(b.notes).length > 2000) errors.push('notes 过长（≤2000）');
+  return errors;
+}
+
+// 列表（?view=trash 取垃圾桶）
+app.get('/api/exams', (req, res) => {
+  const sql = req.query.view === 'trash'
+    ? `SELECT * FROM exams WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`
+    : `SELECT * FROM exams WHERE deleted_at IS NULL ORDER BY exam_date ASC, start_time ASC, id ASC`;
+  res.json(db.prepare(sql).all());
+});
+
+// 新建考试（自动同步生成监考任务）
+app.post('/api/exams', (req, res) => {
+  const errors = validateExam(req.body, false);
+  if (errors.length) return res.status(400).json({ errors });
+  const b = req.body;
+  const x = {
+    subject: b.subject.trim(),
+    teacher: String(b.teacher || '').trim(),
+    exam_date: b.exam_date,
+    start_time: b.start_time,
+    duration_min: Number(b.duration_min || 110),
+    end_time: '',
+    campus: String(b.campus || '').trim(),
+    room: String(b.room || '').trim(),
+    inv_a: String(b.inv_a || '').trim(),
+    inv_b: String(b.inv_b || '').trim(),
+    a_is_teacher: b.a_is_teacher ? 1 : 0,
+    department: String(b.department || '').trim(),
+    arrive_min: b.arrive_min === undefined || b.arrive_min === '' ? 20 : Number(b.arrive_min),
+    priority: Number(b.priority || 2),
+    notes: String(b.notes || ''),
+  };
+  if (x.a_is_teacher) x.inv_a = x.teacher;
+  if (b.end_time) {
+    x.end_time = b.end_time;
+    let d = timeToMin(x.end_time) - timeToMin(x.start_time);
+    if (d <= 0) d += 1440;
+    x.duration_min = d;
+  } else {
+    x.end_time = minToTime(timeToMin(x.start_time) + x.duration_min);
+  }
+  const info = db.prepare(
+    `INSERT INTO exams (subject,teacher,exam_date,start_time,duration_min,end_time,campus,room,
+       inv_a,inv_b,a_is_teacher,department,arrive_min,priority,notes)
+     VALUES (@subject,@teacher,@exam_date,@start_time,@duration_min,@end_time,@campus,@room,
+       @inv_a,@inv_b,@a_is_teacher,@department,@arrive_min,@priority,@notes)`
+  ).run(x);
+  const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(info.lastInsertRowid);
+  const taskId = db.transaction(() => syncExamTask(exam))();
+  db.prepare('UPDATE exams SET task_id = ? WHERE id = ?').run(taskId, exam.id);
+  res.status(201).json(db.prepare('SELECT * FROM exams WHERE id = ?').get(exam.id));
+});
+
+const EXAM_FIELDS = ['subject', 'teacher', 'exam_date', 'start_time', 'duration_min', 'end_time',
+  'campus', 'room', 'inv_a', 'inv_b', 'a_is_teacher', 'department', 'arrive_min', 'priority', 'notes'];
+
+// 更新考试（同步关联任务的标题/时间/优先级）
+app.put('/api/exams/:id', (req, res) => {
+  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  if (!ex) return res.status(404).json({ error: '考试不存在' });
+  const errors = validateExam(req.body, true);
+  if (errors.length) return res.status(400).json({ errors });
+  const m = { ...ex };
+  for (const f of EXAM_FIELDS) if (req.body[f] !== undefined) m[f] = req.body[f];
+  m.subject = String(m.subject).trim();
+  m.duration_min = Number(m.duration_min);
+  m.arrive_min = Number(m.arrive_min);
+  m.priority = Number(m.priority);
+  m.a_is_teacher = m.a_is_teacher ? 1 : 0;
+  if (m.a_is_teacher) m.inv_a = m.teacher;
+  if (req.body.end_time !== undefined && req.body.end_time) {
+    m.end_time = req.body.end_time;
+    let d = timeToMin(m.end_time) - timeToMin(m.start_time);
+    if (d <= 0) d += 1440;
+    m.duration_min = d;
+  } else if (req.body.start_time !== undefined || req.body.duration_min !== undefined) {
+    m.end_time = minToTime(timeToMin(m.start_time) + m.duration_min);
+  }
+  db.prepare(
+    `UPDATE exams SET subject=@subject, teacher=@teacher, exam_date=@exam_date, start_time=@start_time,
+       duration_min=@duration_min, end_time=@end_time, campus=@campus, room=@room, inv_a=@inv_a,
+       inv_b=@inv_b, a_is_teacher=@a_is_teacher, department=@department, arrive_min=@arrive_min,
+       priority=@priority, notes=@notes, updated_at=datetime('now')
+     WHERE id=@id`
+  ).run({ ...m, id: ex.id });
+  const updated = db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id);
+  db.transaction(() => syncExamTask(updated))();
+  res.json(db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id));
+});
+
+// 删除考试（软删除；?task=1 默认一并把关联任务移入垃圾桶，task=0 保留任务）
+app.delete('/api/exams/:id', (req, res) => {
+  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  if (!ex) return res.status(404).json({ error: '考试不存在' });
+  const alsoTask = req.query.task !== '0';
+  let taskTrashed = false;
+  db.transaction(() => {
+    db.prepare(`UPDATE exams SET deleted_at = datetime('now') WHERE id = ?`).run(ex.id);
+    if (alsoTask && ex.task_id) {
+      const info = db.prepare(
+        `UPDATE tasks SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`
+      ).run(ex.task_id);
+      taskTrashed = !!info.changes;
+    }
+  })();
+  res.json({ ok: true, taskTrashed, taskId: ex.task_id });
+});
+
+// 恢复考试（关联任务由前端按需单独恢复）
+app.post('/api/exams/:id/restore', (req, res) => {
+  const info = db.prepare(
+    `UPDATE exams SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND deleted_at IS NOT NULL`
+  ).run(req.params.id);
+  if (!info.changes) return res.status(404).json({ error: '考试不在垃圾桶中' });
+  res.json(db.prepare('SELECT * FROM exams WHERE id = ?').get(req.params.id));
+});
+
+// 彻底删除单条 / 清空考试垃圾桶
+app.delete('/api/exams-trash/:id', (req, res) => {
+  const info = db.prepare(`DELETE FROM exams WHERE id = ? AND deleted_at IS NOT NULL`).run(req.params.id);
+  if (!info.changes) return res.status(404).json({ error: '考试不在垃圾桶中' });
+  res.json({ ok: true });
+});
+app.delete('/api/exams-trash', (req, res) => {
+  const info = db.prepare(`DELETE FROM exams WHERE deleted_at IS NOT NULL`).run();
+  res.json({ ok: true, deleted: info.changes });
+});
+
+// ---------- 字典（校区 / 开课院系） ----------
+
+app.get('/api/options', (req, res) => {
+  const kind = req.query.kind;
+  if (kind && !['campus', 'department'].includes(kind)) {
+    return res.status(400).json({ error: 'kind 须为 campus/department' });
+  }
+  const sql = `
+    SELECT o.kind, o.name, (
+      SELECT COUNT(*) FROM exams e
+      WHERE e.deleted_at IS NULL
+        AND ((o.kind = 'campus' AND e.campus = o.name) OR (o.kind = 'department' AND e.department = o.name))
+    ) AS count
+    FROM options o
+    ${kind ? 'WHERE o.kind = @kind' : ''}
+    ORDER BY o.kind, o.name`;
+  res.json(db.prepare(sql).all(kind ? { kind } : {}));
+});
+
+app.post('/api/options', (req, res) => {
+  const b = req.body || {};
+  const kind = b.kind;
+  const name = String(b.name || '').trim();
+  if (!['campus', 'department'].includes(kind)) return res.status(400).json({ error: 'kind 须为 campus/department' });
+  if (!name || name.length > 50) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
+  if (db.prepare('SELECT 1 FROM options WHERE kind = ? AND name = ?').get(kind, name)) {
+    return res.status(409).json({ error: '选项已存在' });
+  }
+  db.prepare('INSERT INTO options (kind, name) VALUES (?, ?)').run(kind, name);
+  res.status(201).json({ ok: true, kind, name });
+});
+
+const OPTION_COL = { campus: 'campus', department: 'department' };
+
+app.put('/api/options/:kind/:name', (req, res) => {
+  const { kind } = req.params;
+  const old = req.params.name;
+  const name = String((req.body || {}).name || '').trim();
+  if (!OPTION_COL[kind]) return res.status(400).json({ error: 'kind 须为 campus/department' });
+  if (!name || name.length > 50) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
+  if (name !== old && db.prepare('SELECT 1 FROM options WHERE kind = ? AND name = ?').get(kind, name)) {
+    return res.status(409).json({ error: '目标选项已存在' });
+  }
+  const col = OPTION_COL[kind];
+  const updated = db.transaction(() => {
+    db.prepare('DELETE FROM options WHERE kind = ? AND name = ?').run(kind, old);
+    db.prepare('INSERT OR IGNORE INTO options (kind, name) VALUES (?, ?)').run(kind, name);
+    return db.prepare(`UPDATE exams SET ${col} = ?, updated_at = datetime('now') WHERE ${col} = ?`).run(name, old).changes;
+  })();
+  res.json({ ok: true, from: old, to: name, updated });
+});
+
+app.delete('/api/options/:kind/:name', (req, res) => {
+  const { kind } = req.params;
+  const name = req.params.name;
+  if (!OPTION_COL[kind]) return res.status(400).json({ error: 'kind 须为 campus/department' });
+  const col = OPTION_COL[kind];
+  const cleared = db.transaction(() => {
+    db.prepare('DELETE FROM options WHERE kind = ? AND name = ?').run(kind, name);
+    return db.prepare(`UPDATE exams SET ${col} = '', updated_at = datetime('now') WHERE ${col} = ?`).run(name).changes;
+  })();
+  res.json({ ok: true, cleared });
+});
+
+// ═══════════ 学期设置 ═══════════
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS semesters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,                 -- 由起始日自动推导
+    start_date TEXT NOT NULL UNIQUE,          -- 教学周第 1 周的周一
+    weeks      INTEGER NOT NULL DEFAULT 20,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+// 命名规则：起始日在下半年(7-12月) → Y-(Y+1)学年第一学期；上半年(1-6月) → (Y-1)-Y学年第二学期
+function semesterName(startDate) {
+  const [y, m] = startDate.split('-').map(Number);
+  return m >= 7 ? `${y}-${y + 1}学年第一学期` : `${y - 1}-${y}学年第二学期`;
+}
+
+// 检查 [start, start+weeks*7-1] 是否与已有学期区间重叠
+function semesterOverlap(start, weeks, excludeId) {
+  const DAY = 86400000;
+  const s1 = Date.parse(start);
+  const e1 = s1 + (weeks * 7 - 1) * DAY;
+  for (const s of db.prepare(`SELECT * FROM semesters`).all()) {
+    if (excludeId !== undefined && s.id === Number(excludeId)) continue;
+    const s2 = Date.parse(s.start_date);
+    const e2 = s2 + (s.weeks * 7 - 1) * DAY;
+    if (s1 <= e2 && s2 <= e1) return s;
+  }
+  return null;
+}
+
+app.get('/api/semesters', (req, res) => {
+  res.json(db.prepare(`SELECT * FROM semesters ORDER BY start_date DESC`).all());
+});
+
+app.post('/api/semesters', (req, res) => {
+  const b = req.body || {};
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.start_date || '')) {
+    return res.status(400).json({ error: 'start_date 格式须为 YYYY-MM-DD' });
+  }
+  const weeks = b.weeks === undefined || b.weeks === '' ? 20 : Number(b.weeks);
+  if (!Number.isInteger(weeks) || weeks < 1 || weeks > 40) {
+    return res.status(400).json({ error: 'weeks 须为 1-40 整数' });
+  }
+  const clash = semesterOverlap(b.start_date, weeks);
+  if (clash) return res.status(409).json({ error: `与「${clash.name}」（${clash.start_date} 起）时间重叠` });
+  const info = db.prepare(`INSERT INTO semesters (name, start_date, weeks) VALUES (?, ?, ?)`)
+    .run(semesterName(b.start_date), b.start_date, weeks);
+  res.status(201).json(db.prepare('SELECT * FROM semesters WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/semesters/:id', (req, res) => {
+  const s = db.prepare('SELECT * FROM semesters WHERE id = ?').get(req.params.id);
+  if (!s) return res.status(404).json({ error: '学期不存在' });
+  const b = req.body || {};
+  const start = b.start_date !== undefined ? b.start_date : s.start_date;
+  const weeks = b.weeks !== undefined && b.weeks !== '' ? Number(b.weeks) : s.weeks;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start || '')) {
+    return res.status(400).json({ error: 'start_date 格式须为 YYYY-MM-DD' });
+  }
+  if (!Number.isInteger(weeks) || weeks < 1 || weeks > 40) {
+    return res.status(400).json({ error: 'weeks 须为 1-40 整数' });
+  }
+  const clash = semesterOverlap(start, weeks, s.id);
+  if (clash) return res.status(409).json({ error: `与「${clash.name}」（${clash.start_date} 起）时间重叠` });
+  db.prepare('UPDATE semesters SET name = ?, start_date = ?, weeks = ? WHERE id = ?')
+    .run(semesterName(start), start, weeks, s.id);
+  res.json(db.prepare('SELECT * FROM semesters WHERE id = ?').get(s.id));
+});
+
+app.delete('/api/semesters/:id', (req, res) => {
+  const info = db.prepare('DELETE FROM semesters WHERE id = ?').run(req.params.id);
+  if (!info.changes) return res.status(404).json({ error: '学期不存在' });
+  res.json({ ok: true });
 });
 
 app.listen(PORT, () => {

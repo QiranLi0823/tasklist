@@ -5,7 +5,9 @@
 
 ## 功能
 
-- 侧栏视图导航：今日 / 本周 / 积压 / 已完成 / 垃圾桶 / 全部（带实时计数）；点 WEEK 自动切到日历周视图，其余自动切到列表视图
+- 侧栏视图导航：今日 / 本周 / 积压 / 已完成 / 垃圾桶 / 考试安排 / 全部（带实时计数）；点 WEEK 自动切到日历周视图，其余自动切到列表视图
+- 学期设置：配置学期第一天（教学周第 1 周的周一）与总周数（默认 20），学期名自动推导（起始日在上半年 → 上一学年第二学期，下半年 → 当学年第一学期）；刊头显示当前学期与教学周，考试视图按日期标注「第 N 教学周」，考试表单实时提示所选日期的周次；支持多学期并存（区间重叠校验）
+- 考试安排模块：科目 / 任课老师 / 日期时间（默认 110 分钟，结束时间自动算，可反推时长）/ 校区与开课院系（可管理字典）/ 教室 / 监考甲乙（监考甲可一键=任课老师）/ 提前到场分钟数；保存后自动同步生成监考任务（标题「监考（甲/乙）：科目」、截止=开考前 N 分钟、#考试 标签），改考试时间任务跟着改；删除考试可选是否连带任务进垃圾桶（均可撤销）
 - 垃圾桶：删除任务先弹确认防误触，删除后进垃圾桶可恢复；彻底删除单条或清空垃圾桶均需二次确认；「清理已完成」同样移入垃圾桶（均可撤销）
 - 刊头：期号与大字日期、细线完成率进度条、逾期计数
 - 分节任务版面：按 逾期 / 今天 / 本周各日 / 更晚 / 无日期 / 已完成 分节，节内按优先级排序；也可切换 优先级 / 截止时间 / 创建时间 / 手动拖拽 平铺排序
@@ -15,6 +17,10 @@
 - 左侧日期时间线：逾期/日期/无日期分组导航，点日期筛选、点任务定位高亮、悬停预览详情
 - 日历视图：月历（周一开头）展示每日任务，点某天查看/快速添加，支持翻月与跳回今天
 - 标签筛选、一键清理已完成（均可撤销）
+- 全局搜索：标题 / 备注 / 标签模糊匹配（`/` 或 `⌘K` 聚焦，250ms 防抖，实时结果计数）
+- 键盘快捷键：`N` 新任务、`1-5`/`0` 切视图、`L`/`C` 切列表/日历、`↑↓` 选择、`Space` 完成、`Enter` 编辑、`Esc` 逐层关闭弹窗
+- 剩余时间提示：今天截止且设了时间的任务显示「剩 N 小时 / N 分钟 / 超时 N」（1 小时内蓝色加粗），每分钟自动刷新
+- 草稿保护：快速录入内容存 localStorage，误刷新自动恢复；Inspector 有未保存修改时关闭需确认；视图/排序等偏好跨会话记忆
 - 移动端：侧栏折叠为顶部栏目条，行高 ≥48px，抽屉全屏
 
 ## 目录结构
@@ -120,7 +126,7 @@ server {
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/tasks?view=all\|today\|week\|backlog\|done\|trash` | 按视图取任务列表 |
-| GET | `/api/tasks?status=all\|active\|done&tag=xxx&due=today\|week\|overdue\|none\|YYYY-MM-DD&sort=priority\|due\|created\|manual` | 细粒度筛选与排序 |
+| GET | `/api/tasks?status=all\|active\|done&tag=xxx&due=today\|week\|overdue\|none\|YYYY-MM-DD&sort=priority\|due\|created\|manual&q=关键词` | 细粒度筛选与排序（q 模糊匹配标题/备注/标签） |
 | POST | `/api/tasks` | 新建 `{title, notes?, tag?, priority?, due_date?, due_time?, subtasks?}` |
 | PUT | `/api/tasks/:id` | 更新（含勾选完成 `{done:1}`，仅接受白名单字段；`subtasks` 为 `[{text,done}]`） |
 | POST | `/api/tasks/reorder` | 手动排序 `{ids:[...]}` |
@@ -129,6 +135,20 @@ server {
 | DELETE | `/api/tasks-done` | 清理所有已完成（移入垃圾桶） |
 | DELETE | `/api/trash/:id` | 彻底删除单条（仅限垃圾桶内） |
 | DELETE | `/api/trash` | 清空垃圾桶 |
+| GET | `/api/exams?view=trash` | 考试列表（按日期时间排序） |
+| POST | `/api/exams` | 新建考试（自动生成关联监考任务） |
+| PUT | `/api/exams/:id` | 更新考试（同步任务标题/时间/优先级） |
+| DELETE | `/api/exams/:id?task=1\|0` | 删除考试（软删除；task=1 连带任务进垃圾桶） |
+| POST | `/api/exams/:id/restore` | 恢复考试 |
+| DELETE | `/api/exams-trash/:id` · `/api/exams-trash` | 彻底删除单条 / 清空考试垃圾桶 |
+| GET | `/api/options?kind=campus\|department` | 字典选项（含在用考试数） |
+| POST | `/api/options` | 新增选项 `{kind,name}` |
+| PUT | `/api/options/:kind/:name` | 重命名选项（同步关联考试） |
+| DELETE | `/api/options/:kind/:name` | 删除选项（关联考试字段清空） |
+| GET | `/api/semesters` | 学期列表（start_date 倒序） |
+| POST | `/api/semesters` | 新增学期 `{start_date, weeks?}`（名称自动推导，区间重叠返回 409） |
+| PUT | `/api/semesters/:id` | 修改学期起始日/周数（名称重算） |
+| DELETE | `/api/semesters/:id` | 删除学期 |
 | GET | `/api/tags` | 标签库（含未使用）及任务计数 |
 | POST | `/api/tags` | 新增标签 `{name}`（重复返回 409） |
 | PUT | `/api/tags/:name` | 重命名标签 `{name}`，同步更新关联任务 |

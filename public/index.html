@@ -37,6 +37,10 @@
         <span class="nav-no">05</span><span class="nav-en">TRASH</span><span class="nav-zh">垃圾桶</span>
         <span class="nav-count" data-count="trash">0</span>
       </button>
+      <button class="nav-item" data-view="exams">
+        <span class="nav-no">06</span><span class="nav-en">EXAMS</span><span class="nav-zh">考试安排</span>
+        <span class="nav-count" data-count="exams">0</span>
+      </button>
       <button class="nav-item" data-view="all">
         <span class="nav-no">00</span><span class="nav-en">ALL</span><span class="nav-zh">全部</span>
         <span class="nav-count" data-count="all">0</span>
@@ -50,9 +54,14 @@
       <div class="side-tags" id="tag-filters"></div>
     </div>
 
-    <div class="side-section side-timeline">
-      <div class="side-title">TIMELINE <i>/ 时间线</i></div>
-      <div class="timeline" id="timeline"></div>
+    <div class="side-section side-hotkeys">
+      <div class="side-title">KEYS <i>/ 快捷键</i></div>
+      <div class="hotkey-lines">
+        <span><b>N</b>新任务 <b>/</b>或<b>⌘K</b>搜索</span>
+        <span><b>1-6</b><b>0</b>切换视图</span>
+        <span><b>L</b>列表 <b>C</b>日历</span>
+        <span><b>↑↓</b>选择 <b>Space</b>完成 <b>Enter</b>编辑</span>
+      </div>
     </div>
   </aside>
 
@@ -93,6 +102,14 @@
       <button class="txt-btn" id="due-filter-clear">清除 ✕</button>
     </div>
 
+    <!-- 全局搜索 -->
+    <div class="search-bar">
+      <span class="search-kicker">SEARCH <i>/ 检索</i></span>
+      <input type="text" id="search-input" placeholder="搜索标题 / 备注 / 标签 · 按 / 或 ⌘K 聚焦" maxlength="100" autocomplete="off">
+      <span class="search-count tabular" id="search-count" hidden></span>
+      <button class="txt-btn" id="search-clear" type="button" hidden>清除 ✕</button>
+    </div>
+
     <!-- 快速录入栏 -->
     <form id="quick-add" class="quick-add" autocomplete="off">
       <span class="qa-plus" aria-hidden="true">+</span>
@@ -113,6 +130,9 @@
         <ul id="task-list" class="task-rows"></ul>
         <div id="empty" class="empty" hidden>— END OF ISSUE —<br>此视图暂无任务</div>
       </div>
+
+      <!-- 考试安排视图 -->
+      <div id="exams-view" hidden></div>
 
       <!-- 日历视图 -->
       <section id="calendar-view" hidden>
@@ -150,6 +170,25 @@
       </section>
     </main>
   </div>
+
+  <!-- ═══════════ 右侧时间线（收起=索引轨 / 浮动 / 固定） ═══════════ -->
+  <aside class="timeline-side">
+    <div class="tl-rail" id="tl-rail" title="展开时间线" role="button" tabindex="0" aria-label="展开时间线">
+      <span class="tl-rail-label">TIMELINE · 时间线</span>
+      <div class="tl-rail-marks" id="tl-marks"></div>
+      <span class="tl-rail-more" id="tl-rail-more" hidden></span>
+    </div>
+    <div class="tl-panel" id="tl-panel">
+      <div class="tl-panel-head">
+        <div class="side-title">TIMELINE <i>/ 时间线</i></div>
+        <span class="tl-panel-actions">
+          <button class="txt-btn" id="tl-pin" type="button" title="固定时间线（占据版面）">固定 PIN</button>
+          <button class="txt-btn" id="tl-collapse" type="button" title="收起为索引轨">收起 «</button>
+        </span>
+      </div>
+      <div class="timeline" id="timeline"></div>
+    </div>
+  </aside>
 </div>
 
 <!-- ═══════════ 标签管理卡片 ═══════════ -->
@@ -224,6 +263,120 @@
     </div>
   </form>
 </aside>
+
+<!-- ═══════════ 考试安排表单卡片 ═══════════ -->
+<div class="tag-scrim" id="exam-scrim" hidden></div>
+<div class="tag-card wide" id="exam-card" hidden role="dialog" aria-label="考试安排">
+  <div class="tag-card-head">
+    <strong id="exam-card-title">EXAM <i>/ 新增考试</i></strong>
+    <button class="icon-btn" id="exam-card-close" type="button" aria-label="关闭">✕</button>
+  </div>
+  <form id="exam-form" class="exam-form" autocomplete="off">
+    <input type="hidden" id="ex-id">
+    <div class="fld-grid">
+      <label class="fld"><span class="fld-label">SUBJECT <i>/ 考试科目 *</i></span>
+        <input type="text" id="ex-subject" maxlength="100" required></label>
+      <label class="fld"><span class="fld-label">TEACHER <i>/ 任课老师</i></span>
+        <input type="text" id="ex-teacher" maxlength="50"></label>
+    </div>
+    <div class="fld-grid fld-grid-4">
+      <label class="fld"><span class="fld-label">DATE <i>/ 日期 *</i> <b class="ex-week-hint" id="ex-week-hint"></b></span>
+        <input type="date" id="ex-date" required></label>
+      <label class="fld"><span class="fld-label">START <i>/ 开始 *</i></span>
+        <input type="time" id="ex-start" required></label>
+      <label class="fld"><span class="fld-label">DURATION <i>/ 时长(分)</i></span>
+        <input type="number" id="ex-dur" value="110" min="10" max="600" step="5"></label>
+      <label class="fld"><span class="fld-label">END <i>/ 结束(自动)</i></span>
+        <input type="time" id="ex-end"></label>
+    </div>
+    <div class="fld-grid fld-grid-3">
+      <label class="fld"><span class="fld-label">CAMPUS <i>/ 校区</i></span>
+        <span class="fld-with-btn">
+          <select id="ex-campus"></select>
+          <button type="button" class="txt-btn opt-manage" data-kind="campus">管理</button>
+        </span></label>
+      <label class="fld"><span class="fld-label">ROOM <i>/ 教室</i></span>
+        <input type="text" id="ex-room" maxlength="50"></label>
+      <label class="fld"><span class="fld-label">DEPT <i>/ 开课院系</i></span>
+        <span class="fld-with-btn">
+          <select id="ex-dept"></select>
+          <button type="button" class="txt-btn opt-manage" data-kind="department">管理</button>
+        </span></label>
+    </div>
+    <div class="fld-grid fld-grid-3">
+      <label class="fld"><span class="fld-label">INVIGILATOR A <i>/ 监考甲</i></span>
+        <input type="text" id="ex-inv-a" maxlength="50"></label>
+      <label class="checkline"><input type="checkbox" id="ex-a-is-teacher"><span>监考甲是任课老师</span></label>
+      <label class="fld"><span class="fld-label">INVIGILATOR B <i>/ 监考乙</i></span>
+        <input type="text" id="ex-inv-b" maxlength="50"></label>
+    </div>
+    <div class="fld-grid fld-grid-3">
+      <label class="fld"><span class="fld-label">ARRIVE <i>/ 提前到场(分)</i></span>
+        <input type="number" id="ex-arrive" value="20" min="0" max="240" step="5"></label>
+      <label class="fld"><span class="fld-label">PRIORITY <i>/ 任务优先级</i></span>
+        <select id="ex-priority">
+          <option value="1">P1 高</option>
+          <option value="2" selected>P2 中</option>
+          <option value="3">P3 低</option>
+        </select></label>
+      <div class="fld"><span class="fld-label">TASK <i>/ 关联任务</i></span>
+        <span class="ex-task-link" id="ex-task-link">保存后自动同步到任务列表</span></div>
+    </div>
+    <label class="fld"><span class="fld-label">NOTES <i>/ 备注</i></span>
+      <textarea id="ex-notes" rows="2" maxlength="2000"></textarea></label>
+    <div class="insp-actions">
+      <button type="button" id="ex-delete" class="btn-line danger" hidden>删除考试</button>
+      <button type="button" class="btn-line" id="ex-cancel">取消</button>
+      <button type="submit" class="btn-solid">保存 SAVE</button>
+    </div>
+  </form>
+</div>
+
+<!-- ═══════════ 字典管理卡片（校区 / 开课院系） ═══════════ -->
+<div class="tag-scrim" id="opt-scrim" hidden></div>
+<div class="tag-card" id="opt-card" hidden role="dialog" aria-label="选项管理">
+  <div class="tag-card-head">
+    <strong id="opt-card-title">OPTIONS</strong>
+    <button class="icon-btn" id="opt-card-close" type="button" aria-label="关闭">✕</button>
+  </div>
+  <form id="opt-add-form" class="tag-add" autocomplete="off">
+    <input type="text" id="opt-new-input" maxlength="50" placeholder="新选项名，回车添加">
+    <button type="submit" class="btn-solid sm">ADD</button>
+  </form>
+  <ul id="opt-rows" class="tag-rows"></ul>
+  <div class="tag-card-hint">重命名 / 删除会同步更新所有关联考试，支持撤销</div>
+</div>
+
+<!-- ═══════════ 删除考试选择卡片 ═══════════ -->
+<div class="tag-scrim" id="exdel-scrim" hidden></div>
+<div class="tag-card narrow" id="exdel-card" hidden role="dialog" aria-label="删除考试">
+  <div class="tag-card-head"><strong>DELETE <i>/ 删除考试</i></strong></div>
+  <p class="exdel-text" id="exdel-text"></p>
+  <div class="exdel-actions">
+    <button type="button" class="btn-solid" id="exdel-both">删除考试和关联任务</button>
+    <button type="button" class="btn-line" id="exdel-only">仅删除考试，保留任务</button>
+    <button type="button" class="btn-line" id="exdel-cancel">取消</button>
+  </div>
+</div>
+
+<!-- ═══════════ 学期设置卡片 ═══════════ -->
+<div class="tag-scrim" id="sem-scrim" hidden></div>
+<div class="tag-card" id="sem-card" hidden role="dialog" aria-label="学期设置">
+  <div class="tag-card-head">
+    <strong>SEMESTER <i>/ 学期设置</i></strong>
+    <button class="icon-btn" id="sem-card-close" type="button" aria-label="关闭">✕</button>
+  </div>
+  <form id="sem-add-form" class="sem-add" autocomplete="off">
+    <label class="fld"><span class="fld-label">START <i>/ 第一天（第1周周一）</i></span>
+      <input type="date" id="sem-new-start"></label>
+    <label class="fld"><span class="fld-label">WEEKS <i>/ 总周数</i></span>
+      <input type="number" id="sem-new-weeks" value="20" min="1" max="40"></label>
+    <button type="submit" class="btn-solid sm">ADD</button>
+  </form>
+  <div class="sem-preview" id="sem-preview"></div>
+  <ul id="sem-rows" class="tag-rows"></ul>
+  <div class="tag-card-hint">学期名按起始日自动生成：上半年 → 上一学年第二学期，下半年 → 当学年第一学期；教学周从起始日每 7 天递进</div>
+</div>
 
 <!-- 时间线悬停预览卡 -->
 <div id="tl-preview" class="tl-preview" hidden></div>
