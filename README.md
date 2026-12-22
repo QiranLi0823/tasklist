@@ -1,16 +1,21 @@
 # 我的任务清单（Tasklist）
 
 个人任务管理网站：Express + SQLite（better-sqlite3），零构建步骤，单文件夹即可部署。
+编辑部（Editorial）风格 UI：白纸黑墨 + 克莱因蓝信号色，直角网格排版。
 
 ## 功能
 
-- 任务增删改查、勾选完成、一键清理已完成
-- 标签分类（自动聚合已有标签，可按标签筛选）
-- 三级优先级（高/中/低），列表按优先级排序
-- 截止日期，逾期/今天截止高亮提醒
-- 按 全部 / 进行中 / 已完成 过滤
-- 日历视图：月历展示每日任务（按优先级着色），点某天查看/快速添加当天任务，支持翻月和跳回今天
-- 移动端自适应
+- 侧栏视图导航：今日 / 本周 / 积压 / 已完成 / 垃圾桶 / 全部（带实时计数）；点 WEEK 自动切到日历周视图，其余自动切到列表视图
+- 垃圾桶：删除任务先弹确认防误触，删除后进垃圾桶可恢复；彻底删除单条或清空垃圾桶均需二次确认；「清理已完成」同样移入垃圾桶（均可撤销）
+- 刊头：期号与大字日期、细线完成率进度条、逾期计数
+- 分节任务版面：按 逾期 / 今天 / 本周各日 / 更晚 / 无日期 / 已完成 分节，节内按优先级排序；也可切换 优先级 / 截止时间 / 创建时间 / 手动拖拽 平铺排序
+- 快速录入栏：回车即添加，顺手选标签与优先级（标签库可在侧栏「管理 MANAGE」卡片中新增/重命名/删除，重命名与删除同步更新关联任务且可撤销）
+- 任务行：直角复选框，勾选触发删除线 + 45% 透明度归档动画，5 秒撤销；单行元数据（P1 / #标签 / DUE 12/24 18:00 / 子任务进度）
+- 右侧编辑抽屉（Inspector）：点击任务行滑出，可编辑标题、备注、标签、优先级、截止日期与时间、子任务清单，或删除任务（可撤销）
+- 左侧日期时间线：逾期/日期/无日期分组导航，点日期筛选、点任务定位高亮、悬停预览详情
+- 日历视图：月历（周一开头）展示每日任务，点某天查看/快速添加，支持翻月与跳回今天
+- 标签筛选、一键清理已完成（均可撤销）
+- 移动端：侧栏折叠为顶部栏目条，行高 ≥48px，抽屉全屏
 
 ## 目录结构
 
@@ -114,12 +119,20 @@ server {
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tasks?status=all\|active\|done&tag=xxx` | 任务列表 |
-| POST | `/api/tasks` | 新建 `{title, notes?, tag?, priority?, due_date?}` |
-| PUT | `/api/tasks/:id` | 更新（含勾选完成 `{done:1}`） |
-| DELETE | `/api/tasks/:id` | 删除单条 |
-| DELETE | `/api/tasks-done` | 清理所有已完成 |
-| GET | `/api/tags` | 已用标签及数量 |
+| GET | `/api/tasks?view=all\|today\|week\|backlog\|done\|trash` | 按视图取任务列表 |
+| GET | `/api/tasks?status=all\|active\|done&tag=xxx&due=today\|week\|overdue\|none\|YYYY-MM-DD&sort=priority\|due\|created\|manual` | 细粒度筛选与排序 |
+| POST | `/api/tasks` | 新建 `{title, notes?, tag?, priority?, due_date?, due_time?, subtasks?}` |
+| PUT | `/api/tasks/:id` | 更新（含勾选完成 `{done:1}`，仅接受白名单字段；`subtasks` 为 `[{text,done}]`） |
+| POST | `/api/tasks/reorder` | 手动排序 `{ids:[...]}` |
+| DELETE | `/api/tasks/:id` | 删除单条（软删除，移入垃圾桶） |
+| POST | `/api/tasks/:id/restore` | 从垃圾桶恢复 |
+| DELETE | `/api/tasks-done` | 清理所有已完成（移入垃圾桶） |
+| DELETE | `/api/trash/:id` | 彻底删除单条（仅限垃圾桶内） |
+| DELETE | `/api/trash` | 清空垃圾桶 |
+| GET | `/api/tags` | 标签库（含未使用）及任务计数 |
+| POST | `/api/tags` | 新增标签 `{name}`（重复返回 409） |
+| PUT | `/api/tags/:name` | 重命名标签 `{name}`，同步更新关联任务 |
+| DELETE | `/api/tags/:name` | 删除标签，关联任务标签清空 |
 
 ## 注意
 
