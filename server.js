@@ -114,8 +114,10 @@ app.get('/api/tasks', (req, res) => {
   }
   if (tag) { where.push('tag = @tag'); params.tag = tag; }
   if (q && String(q).trim()) {
-    where.push('(title LIKE @q OR notes LIKE @q OR tag LIKE @q)');
-    params.q = `%${String(q).trim()}%`;
+    // 转义 LIKE 通配符（% _ \），避免用户输入被当作通配符
+    const like = String(q).trim().replace(/[\\%_]/g, (c) => '\\' + c);
+    where.push(`(title LIKE @q ESCAPE '\\' OR notes LIKE @q ESCAPE '\\' OR tag LIKE @q ESCAPE '\\')`);
+    params.q = `%${like}%`;
   }
 
   const orders = {
@@ -139,7 +141,7 @@ app.post('/api/tasks/reorder', (req, res) => {
       || !ids.every((x) => Number.isInteger(Number(x)))) {
     return res.status(400).json({ error: 'ids 须为整数数组' });
   }
-  const upd = db.prepare(`UPDATE tasks SET sort_order = @order, updated_at = datetime('now') WHERE id = @id`);
+  const upd = db.prepare(`UPDATE tasks SET sort_order = @order, updated_at = datetime('now') WHERE id = @id AND deleted_at IS NULL`);
   db.transaction(() => {
     ids.forEach((id, i) => upd.run({ order: i + 1, id: Number(id) }));
   })();
@@ -701,6 +703,30 @@ app.delete('/api/semesters/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-app.listen(PORT, () => {
+// 未匹配的 /api 路由 → JSON 404（须放在所有 API 路由之后）
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
+
+// 统一错误处理：把未捕获异常转成 JSON，避免前端收到 HTML 500 解析失败
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: err.message || '服务器内部错误' });
+});
+
+const server = app.listen(PORT, () => {
   console.log(`Tasklist running at http://localhost:${PORT} (data: ${DATA_DIR})`);
 });
+server.on('error', (err) => {
+  console.error(`启动失败（端口 ${PORT}）:`, err.message);
+  process.exit(1);
+});
+
+// 优雅关闭：checkpoint 并关闭数据库，避免 -wal 文件持续增长
+function shutdown() {
+  try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+  try { server.close(); } catch {}
+  try { db.close(); } catch {}
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

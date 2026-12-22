@@ -211,7 +211,7 @@
 
 <!-- ═══════════ 右侧编辑抽屉 Inspector ═══════════ -->
 <div class="scrim" id="scrim" hidden></div>
-<aside class="inspector" id="inspector" hidden aria-label="任务编辑">
+<aside class="inspector" id="inspector" hidden role="dialog" aria-modal="true" aria-label="任务编辑">
   <div class="insp-head">
     <span class="insp-kicker">INSPECTOR <i>/ 任务编辑</i></span>
     <button class="txt-btn" id="insp-close" type="button">关闭 ✕</button>
@@ -382,7 +382,7 @@
 <div id="tl-preview" class="tl-preview" hidden></div>
 
 <!-- 撤销提示条 -->
-<div id="toast" class="toast" hidden>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden>
   <span id="toast-msg"></span>
   <button id="toast-undo" class="toast-undo">UNDO 撤销</button>
 </div>

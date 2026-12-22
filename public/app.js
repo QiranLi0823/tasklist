@@ -17,10 +17,10 @@ const state = {
   tlMode: 'rail',       // 时间线：rail 索引轨 | overlay 浮动 | pinned 固定
 };
 
-const PRESET_TAGS = [];   // 预设已迁移到后端 tags 表（工作/学习/生活 自动种子）
 const WD_EN = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const WD_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const taskById = {};   // 撤销 / 抽屉用的本地缓存
+let refreshSeq = 0;    // 刷新序号：丢弃过期的并发响应
 let latestExams = [];  // 考试安排缓存
 let latestSemesters = [];  // 学期缓存（start_date DESC）
 
@@ -91,6 +91,7 @@ async function api(url, options = {}) {
 // ---------- 主刷新 ----------
 
 async function refresh() {
+  const seq = ++refreshSeq;
   const isTrash = state.view === 'trash' && !state.due && !state.q;
   const isExams = state.view === 'exams' && !state.due;
   const params = new URLSearchParams();
@@ -108,10 +109,13 @@ async function refresh() {
     api('/api/exams'),
     api('/api/semesters'),
   ]);
+  if (seq !== refreshSeq) return;   // 已有更新的刷新在途/完成，丢弃过期响应，避免旧数据覆盖新状态
   latestExams = exams;
   latestSemesters = semesters;
   const tasks = tasksOpt || (isTrash ? trashTasks : []);
+  for (const k in taskById) delete taskById[k];   // 重建缓存，清除已彻底删除的任务
   for (const t of allTasks) taskById[t.id] = t;
+  for (const t of trashTasks) taskById[t.id] = t;
   for (const t of tasks) taskById[t.id] = t;
 
   renderMasthead(allTasks);
@@ -134,7 +138,7 @@ async function refresh() {
 
   // 快速录入标签下拉 + 抽屉 datalist（来自后端标签库；重建时保留当前选择）
   const qaTag = $('#qa-tag').value, qaPri = $('#qa-priority').value;
-  const allTags = [...new Set([...PRESET_TAGS, ...tags.map((t) => t.tag)])];
+  const allTags = [...new Set(tags.map((t) => t.tag))];
   $('#qa-tag').innerHTML = '<option value="">无标签</option>' +
     allTags.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   $('#tag-list').innerHTML = allTags.map((t) => `<option value="${escapeHtml(t)}">`).join('');
@@ -147,7 +151,7 @@ async function refresh() {
   }
 
   savePrefs();
-  if (state.layout === 'calendar') await renderCalendar();
+  if (state.layout === 'calendar') await renderCalendar(allTasks);
 }
 
 // ---------- 刊头 ----------
@@ -561,9 +565,20 @@ $('#quick-add').addEventListener('submit', async (e) => {
 
 let dragId = null;
 
+// 手动排序仅在「全部」视图且无标签/搜索/日期筛选时才安全：
+// 否则提交的是可见子集，后端按 1..n 重排会打乱未显示任务的全局顺序。
+function canManualReorder() {
+  return state.sort === 'manual' && state.view === 'all' && !state.tag && !state.due && !state.q;
+}
+
 $('#task-list').addEventListener('dragstart', (e) => {
   const row = e.target.closest('.row');
   if (!row || state.sort !== 'manual') return;
+  if (!canManualReorder()) {
+    e.preventDefault();
+    showToast('手动排序请在「全部」视图、且无标签/搜索/日期筛选时使用');
+    return;
+  }
   dragId = row.dataset.id;
   row.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
@@ -576,7 +591,7 @@ $('#task-list').addEventListener('dragend', () => {
 });
 
 $('#task-list').addEventListener('dragover', (e) => {
-  if (state.sort !== 'manual' || !dragId) return;
+  if (!canManualReorder() || !dragId) return;
   e.preventDefault();
   const row = e.target.closest('.row');
   document.querySelectorAll('.row.drag-over').forEach((el) => el.classList.remove('drag-over'));
@@ -584,7 +599,7 @@ $('#task-list').addEventListener('dragover', (e) => {
 });
 
 $('#task-list').addEventListener('drop', async (e) => {
-  if (state.sort !== 'manual' || !dragId) return;
+  if (!canManualReorder() || !dragId) return;
   e.preventDefault();
   const target = e.target.closest('.row');
   if (!target || target.dataset.id === dragId) return;
@@ -625,6 +640,12 @@ $('#search-clear').addEventListener('click', () => {
 
 // ---------- 键盘快捷键 ----------
 
+// 是否有任意弹窗/抽屉打开（后台静默刷新与快捷键守卫共用）
+function anyDialogOpen() {
+  return ['inspector', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card']
+    .some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
+}
+
 document.addEventListener('keydown', (e) => {
   // Esc：Inspector → 字典卡片 → 学期卡片 → 考试卡片 → 删除选择 → 标签卡片 → 当天卡片 → 时间线浮层
   if (e.key === 'Escape') {
@@ -648,9 +669,7 @@ document.addEventListener('keydown', (e) => {
   const tn = (e.target.tagName || '').toLowerCase();
   const typing = tn === 'input' || tn === 'textarea' || tn === 'select' || e.target.isContentEditable;
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (!$('#inspector').hidden || !$('#tag-card').hidden || !$('#day-panel').hidden
-      || !$('#exam-card').hidden || !$('#opt-card').hidden || !$('#exdel-card').hidden
-      || !$('#sem-card').hidden) return;
+  if (anyDialogOpen()) return;
 
   if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); return; }
   const k = e.key.toLowerCase();
@@ -685,7 +704,7 @@ $('#task-list').addEventListener('keydown', (e) => {
 
 // ---------- 视图切换（列表 / 日历） ----------
 
-function switchLayout(layout) {
+function switchLayout(layout, skipRefresh) {
   state.layout = layout;
   const isCal = layout === 'calendar';
   if (!isCal) closeDayPanel();
@@ -697,7 +716,7 @@ function switchLayout(layout) {
   $('#empty').hidden = true;
   document.querySelectorAll('#layout-toggle .txt-btn')
     .forEach((b) => b.classList.toggle('active', b.dataset.layout === layout));
-  refresh().catch((err) => alert(err.message));
+  if (!skipRefresh) refresh().catch((err) => alert(err.message));
 }
 
 $('#layout-toggle').addEventListener('click', (e) => {
@@ -878,12 +897,19 @@ $('#timeline').addEventListener('click', (e) => {
   }
 });
 
+// 时间线键盘可达：「+N 更多」支持 Enter/Space 展开
+$('#timeline').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const more = e.target.closest('.tl-more');
+  if (more) { e.preventDefault(); more.closest('.tl-node').classList.add('expanded'); }
+});
+
 async function locateTask(id) {
   state.view = 'all'; state.tag = null; state.due = ''; state.q = '';
   $('#search-input').value = '';
   $('#search-clear').hidden = true;
   if (state.tlMode === 'overlay') setTlMode('rail');   // 收起浮层，露出高亮行
-  if (state.layout !== 'list') switchLayout('list');
+  if (state.layout !== 'list') switchLayout('list', true);   // 跳过内部刷新，下面统一刷新一次
   await refresh();
   const row = document.querySelector(`#task-list .row[data-id="${id}"]`);
   if (!row) return;
@@ -892,19 +918,23 @@ async function locateTask(id) {
   setTimeout(() => row.classList.remove('flash'), 1600);
 }
 
-// 悬停任务标题 → 预览卡
+// 悬停任务标题 → 预览卡（同一项跳过重复重建，减少 mouseover 高频开销）
+let lastPvId = null;
 $('#timeline').addEventListener('mouseover', (e) => {
   const pv = $('#tl-preview');
   const btn = e.target.closest('.tl-task');
-  if (!btn) { pv.hidden = true; return; }
-  const t = taskById[btn.dataset.id];
-  if (!t) { pv.hidden = true; return; }
+  if (!btn) { if (!pv.hidden) { pv.hidden = true; lastPvId = null; } return; }
+  const id = btn.dataset.id;
+  if (id === lastPvId && !pv.hidden) return;
+  const t = taskById[id];
+  if (!t) { pv.hidden = true; lastPvId = null; return; }
+  lastPvId = id;
   const subs = parseSubs(t.subtasks);
   pv.innerHTML = `
     <div class="pv-kicker">PREVIEW</div>
     <div class="pv-title">${escapeHtml(t.title)}</div>
     ${t.notes ? `<div class="pv-notes">${escapeHtml(t.notes)}</div>` : ''}
-    <div class="pv-meta">P${t.priority}${t.tag ? ` · #${escapeHtml(t.tag)}` : ''}${t.due_date ? ` · DUE ${t.due_date}${t.due_time ? ' ' + t.due_time : ''}` : ''}${subs.length ? ` · 子任务 ${subs.filter((s) => s.done).length}/${subs.length}` : ''}${t.done ? ' · 已完成' : ''}</div>`;
+    <div class="pv-meta">P${escapeHtml(t.priority)}${t.tag ? ` · #${escapeHtml(t.tag)}` : ''}${t.due_date ? ` · DUE ${escapeHtml(t.due_date)}${t.due_time ? ' ' + escapeHtml(t.due_time) : ''}` : ''}${subs.length ? ` · 子任务 ${subs.filter((s) => s.done).length}/${subs.length}` : ''}${t.done ? ' · 已完成' : ''}</div>`;
   const r = btn.getBoundingClientRect();
   const pr = $('#tl-panel').getBoundingClientRect();
   const PV_W = 250;
@@ -915,12 +945,14 @@ $('#timeline').addEventListener('mouseover', (e) => {
   pv.style.top = `${Math.min(Math.max(8, r.top - 8), window.innerHeight - 170)}px`;
   pv.hidden = false;
 });
-$('#timeline').addEventListener('mouseleave', () => { $('#tl-preview').hidden = true; });
+$('#timeline').addEventListener('mouseleave', () => { $('#tl-preview').hidden = true; lastPvId = null; });
 
 // ---------- 右侧编辑抽屉 Inspector ----------
 
 let inspSubs = [];
 let inspDirty = false;   // 抽屉里有未保存修改
+let inspCloseTimer = null;   // 关闭动画定时器句柄，避免与重开竞态
+let inspLastFocus = null;    // 打开前的焦点元素，关闭后归还
 
 function renderInspSubs() {
   $('#sub-list').innerHTML = inspSubs.map((s, i) => `
@@ -945,8 +977,13 @@ function openInspector(id) {
   inspSubs = parseSubs(t.subtasks).map((s) => ({ text: s.text, done: s.done ? 1 : 0 }));
   renderInspSubs();
   inspDirty = false;
+  inspLastFocus = document.activeElement;
+  clearTimeout(inspCloseTimer);   // 取消上一次未完成的关闭，避免把刚打开的抽屉重新隐藏
   $('#inspector').hidden = false;
-  requestAnimationFrame(() => $('#inspector').classList.add('open'));
+  requestAnimationFrame(() => {
+    $('#inspector').classList.add('open');
+    $('#ed-title').focus();
+  });
   $('#scrim').hidden = false;
 }
 
@@ -955,7 +992,12 @@ function closeInspector(force) {
   inspDirty = false;
   $('#inspector').classList.remove('open');
   $('#scrim').hidden = true;
-  setTimeout(() => { $('#inspector').hidden = true; }, 220);
+  clearTimeout(inspCloseTimer);
+  inspCloseTimer = setTimeout(() => {
+    $('#inspector').hidden = true;
+    if (inspLastFocus && document.contains(inspLastFocus)) inspLastFocus.focus();
+    inspLastFocus = null;
+  }, 220);
 }
 
 $('#insp-form').addEventListener('input', () => { inspDirty = true; });
@@ -1540,8 +1582,8 @@ function dateStr(y, m, d) {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 }
 
-async function renderCalendar() {
-  const tasks = await api('/api/tasks');
+async function renderCalendar(preloaded) {
+  const tasks = preloaded || await api('/api/tasks');
   for (const t of tasks) taskById[t.id] = t;
 
   const byDate = {};
@@ -1743,7 +1785,7 @@ function init() {
   }
   // 每分钟静默刷新，保持倒计时提示准确（页面隐藏或弹窗打开时跳过）
   setInterval(() => {
-    if (document.hidden || !$('#inspector').hidden || !$('#tag-card').hidden) return;
+    if (document.hidden || anyDialogOpen()) return;
     refresh().catch(() => {});
   }, 60000);
 }
