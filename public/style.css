@@ -545,6 +545,12 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   padding: 0 10px;
   background: var(--paper);
 }
+.qa-range {
+  display: inline-flex; align-items: center;
+  color: var(--faint); font-size: 11px;
+  border-left: 1px solid var(--rule);
+  padding: 0 8px;
+}
 .qa-add {
   border: none;
   border-left: 1px solid var(--heavy);
@@ -747,8 +753,48 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .main.cal-week #calendar-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .main.cal-week .cal-nav,
 .main.cal-week .cal-weekdays { flex-shrink: 0; }
-.main.cal-week .cal-grid.week-mode { flex: 1; min-height: 160px; }
+.main.cal-week .cal-week-body { flex: 1; min-height: 160px; display: flex; flex-direction: column; }
+.main.cal-week .cal-week-body .cal-grid.week-mode { flex: 1; min-height: 0; }
 .main.cal-week .cal-grid.week-mode .cal-cell { min-height: 0; }
+
+/* ── 周视图：跨日任务甘特覆盖层 ── */
+.cal-week-body { position: relative; }
+.cal-tasks { display: flex; flex-direction: column; gap: 3px; }
+.cal-gantt {
+  position: absolute;
+  top: 28px; left: 0; right: 0;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  column-gap: 4px;
+  row-gap: 6px;
+  grid-auto-rows: 26px;
+  align-content: start;
+  pointer-events: none;
+  z-index: 2;
+}
+.cal-week-body.gantt-on .cal-grid.week-mode .cal-cell .cal-tasks {
+  margin-top: calc(var(--gantt-rows, 1) * 32px);
+  border-top: 1px dashed var(--rule);
+  padding-top: 8px;
+}
+.gantt-bar {
+  pointer-events: auto;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--ink);
+  background: var(--wash);
+  color: var(--ink);
+  font-size: 11.5px;
+  text-align: left;
+  padding: 5px 10px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+.gantt-bar:hover { background: var(--signal-tint); }
+.gantt-bar.p1 { border-left-color: var(--signal); }
+.gantt-bar.p3 { border-left-color: var(--faint); }
+.gantt-bar.done { color: var(--faint); text-decoration: line-through; opacity: .45; }
+#cal-gantt-toggle.active { background: var(--signal); border-color: var(--signal); color: var(--paper); }
 
 .cal-task {
   font-size: 10.5px;
@@ -1130,6 +1176,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .quick-add { height: auto; flex-wrap: wrap; }
   .quick-add input[type="text"] { flex-basis: 100%; padding: 12px 14px; font-size: 15px; }
   .qa-plus { display: none; }
+  .qa-range { display: none; }
   .qa-due, .quick-add select { border-left: none; border-top: 1px solid var(--rule); padding: 10px; flex: 1; }
   .qa-add { border-top: 1px solid var(--heavy); border-left: none; flex-basis: 100%; padding: 13px; }
 

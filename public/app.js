@@ -11,6 +11,7 @@ const state = {
   calYear: now0.getFullYear(),
   calMonth: now0.getMonth(),
   calMode: 'month',     // month | week
+  ganttOn: false,       // 周视图甘特覆盖层开关（默认关）
   calAnchor: null,      // 周模式下当前周的锚点日期 YYYY-MM-DD
   selectedDate: null,
   q: '',                // 全局搜索关键词
@@ -565,6 +566,10 @@ $('#quick-add').addEventListener('submit', async (e) => {
   e.preventDefault();
   const title = $('#qa-title').value.trim();
   if (!title) return;
+  const startDate = $('#qa-start').value || null;
+  let dueDate = $('#qa-due').value || null;
+  if (startDate && !dueDate) dueDate = startDate;   // 只填开始日则视为单日
+  if (startDate && dueDate && startDate > dueDate) { alert('开始日期不能晚于截止日期'); return; }
   try {
     await api('/api/tasks', {
       method: 'POST',
@@ -572,10 +577,12 @@ $('#quick-add').addEventListener('submit', async (e) => {
         title,
         tag: $('#qa-tag').value,
         priority: Number($('#qa-priority').value),
-        due_date: $('#qa-due').value || null,
+        start_date: startDate,
+        due_date: dueDate,
       }),
     });
     $('#qa-title').value = '';
+    $('#qa-start').value = '';
     $('#qa-due').value = '';
     pendingQa = null;
     try { localStorage.removeItem(QA_KEY); } catch {}
@@ -998,6 +1005,7 @@ function openInspector(id) {
   $('#ed-notes').value = t.notes || '';
   $('#ed-tag').value = t.tag || '';
   $('#ed-priority').value = t.priority;
+  $('#ed-start').value = t.start_date || '';
   $('#ed-due').value = t.due_date || '';
   $('#ed-time').value = t.due_time || '';
   inspSubs = parseSubs(t.subtasks).map((s) => ({ text: s.text, done: s.done ? 1 : 0 }));
@@ -1034,6 +1042,10 @@ $('#scrim').addEventListener('click', () => closeInspector());
 $('#insp-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = $('#ed-id').value;
+  const startDate = $('#ed-start').value || null;
+  let dueDate = $('#ed-due').value || null;
+  if (startDate && !dueDate) dueDate = startDate;   // 只填开始日则视为单日
+  if (startDate && dueDate && startDate > dueDate) { alert('开始日期不能晚于截止日期'); return; }
   try {
     await api(`/api/tasks/${id}`, {
       method: 'PUT',
@@ -1042,7 +1054,8 @@ $('#insp-form').addEventListener('submit', async (e) => {
         notes: $('#ed-notes').value,
         tag: $('#ed-tag').value.trim(),
         priority: Number($('#ed-priority').value),
-        due_date: $('#ed-due').value || null,
+        start_date: startDate,
+        due_date: dueDate,
         due_time: $('#ed-time').value || null,
         subtasks: inspSubs,
       }),
@@ -1629,20 +1642,63 @@ function dateStr(y, m, d) {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 }
 
+// 周视图：跨日任务甘特覆盖层（悬浮在 7 列日格上，柱条跨开始~结束列）
+function renderCalGantt(tasks) {
+  const el = $('#cal-gantt');
+  const body = $('#cal-week-body');
+  const on = state.calMode === 'week' && state.ganttOn;
+  if (!on) { body.classList.remove('gantt-on'); el.hidden = true; el.innerHTML = ''; return; }
+  const spans = tasks.filter((t) => t.start_date && t.due_date && t.start_date < t.due_date);
+  if (!spans.length) { body.classList.remove('gantt-on'); el.hidden = true; el.innerHTML = ''; return; }
+  const anchor = state.calAnchor || state.selectedDate || todayStr();
+  const [ay, am, ad] = anchor.split('-').map(Number);
+  const a = new Date(ay, am - 1, ad);
+  const ws = new Date(ay, am - 1, ad - ((a.getDay() + 6) % 7));   // 本周一
+  const wsStr = dateStr(ws.getFullYear(), ws.getMonth(), ws.getDate());
+  const weStr = addDaysStr(wsStr, 6);                             // 本周日
+
+  const clipped = [];
+  for (const t of spans) {
+    const s = t.start_date > wsStr ? t.start_date : wsStr;
+    const e = t.due_date < weStr ? t.due_date : weStr;
+    if (s > e) continue;   // 与该周无交集
+    clipped.push({ t, cs: diffDays(wsStr, s) + 1, ce: diffDays(wsStr, e) + 2 });
+  }
+  clipped.sort((p, q) => p.cs - q.cs || p.ce - q.ce);
+
+  const rowEnds = [];   // 每行最后一个柱条的结束列，贪心分行（重叠的任务自动错行）
+  const bars = clipped.map((p) => {
+    let row = rowEnds.findIndex((end) => p.cs >= end);
+    if (row === -1) { row = rowEnds.length; rowEnds.push(p.ce); }
+    else rowEnds[row] = p.ce;
+    return { ...p, row: row + 1 };
+  });
+
+  body.style.setProperty('--gantt-rows', String(rowEnds.length));
+  el.innerHTML = bars.map((b) =>
+    `<button type="button" class="gantt-bar p${b.t.priority}${b.t.done ? ' done' : ''}" data-id="${b.t.id}"
+      style="grid-column:${b.cs} / ${b.ce}; grid-row:${b.row};" title="${escapeHtml(b.t.title)}">${escapeHtml(b.t.title)}</button>`
+  ).join('');
+  body.classList.add('gantt-on');
+  el.hidden = false;
+}
+
 async function renderCalendar(preloaded) {
   const tasks = preloaded || await api('/api/tasks');
   for (const t of tasks) taskById[t.id] = t;
 
+  const isWeek = state.calMode === 'week';
+  const ganttActive = isWeek && state.ganttOn;
   const byDate = {};
   let noDue = 0;
   for (const t of tasks) {
     if (!t.due_date) { noDue++; continue; }
+    if (ganttActive && t.start_date && t.start_date < t.due_date) continue;   // 已在甘特条中，不写进日格
     (byDate[t.due_date] = byDate[t.due_date] || []).push(t);
   }
   $('#cal-hint').textContent = noDue ? `${noDue} 条任务无截止日期` : '';
 
   const today = todayStr();
-  const isWeek = state.calMode === 'week';
   const cells = [];
   if (isWeek) {
     const anchor = state.calAnchor || state.selectedDate || today;
@@ -1671,14 +1727,20 @@ async function renderCalendar(preloaded) {
       ? `<span class="cal-more">+${dayTasks.length - MAX_CHIPS}</span>` : '';
     const otherMonth = !isWeek && d.getMonth() !== state.calMonth;
     html += `<div class="cal-cell ${otherMonth ? 'other-month' : ''} ${ds === today ? 'today' : ''} ${ds === state.selectedDate ? 'selected' : ''}" data-date="${ds}">
-      <span class="day-num tabular">${pad(d.getDate())}</span>${chips}${more}</div>`;
+      <span class="day-num tabular">${pad(d.getDate())}</span>
+      <div class="cal-tasks">${chips}${more}</div>
+    </div>`;
   }
   $('#cal-grid').innerHTML = html;
   $('#cal-grid').classList.toggle('week-mode', isWeek);
   $('.main').classList.toggle('cal-week', isWeek);   // 周视图拉满视口高度
   document.querySelectorAll('#cal-mode .txt-btn')
     .forEach((b) => b.classList.toggle('active', b.dataset.mode === state.calMode));
+  const gt = $('#cal-gantt-toggle');
+  gt.hidden = !isWeek;
+  gt.classList.toggle('active', state.ganttOn);
 
+  renderCalGantt(tasks);
   if (state.selectedDate) renderDayPanel(tasks);
 }
 
@@ -1740,6 +1802,12 @@ $('#cal-mode').addEventListener('click', (e) => {
   renderCalendar();
 });
 
+$('#cal-gantt-toggle').addEventListener('click', () => {
+  state.ganttOn = !state.ganttOn;
+  savePrefs();
+  renderCalendar();
+});
+
 $('#cal-grid').addEventListener('click', (e) => {
   const cell = e.target.closest('.cal-cell');
   if (!cell) return;
@@ -1747,6 +1815,12 @@ $('#cal-grid').addEventListener('click', (e) => {
   state.selectedDate = cell.dataset.date;
   if (state.calMode === 'week') state.calAnchor = cell.dataset.date;
   renderCalendar();
+});
+
+$('#cal-gantt').addEventListener('click', (e) => {
+  const bar = e.target.closest('.gantt-bar');
+  if (!bar) return;
+  openInspector(Number(bar.dataset.id));
 });
 
 $('#day-panel-close').addEventListener('click', closeDayPanel);
@@ -1776,6 +1850,7 @@ function saveQuickDraft() {
   try {
     localStorage.setItem(QA_KEY, JSON.stringify({
       title: $('#qa-title').value,
+      start: $('#qa-start').value,
       due: $('#qa-due').value,
       tag: $('#qa-tag').value,
       priority: $('#qa-priority').value,
@@ -1788,6 +1863,7 @@ function loadQuickDraft() {
     const d = JSON.parse(localStorage.getItem(QA_KEY) || 'null');
     if (!d || !d.title) return;
     $('#qa-title').value = d.title;
+    if (d.start) $('#qa-start').value = d.start;
     if (d.due) $('#qa-due').value = d.due;
     pendingQa = d;
   } catch {}
@@ -1799,6 +1875,7 @@ function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
       view: state.view, layout: state.layout, sort: state.sort, calMode: state.calMode,
+      ganttOn: state.ganttOn,
       tlMode: state.tlMode === 'pinned' ? 'pinned' : 'rail',   // 浮动态不持久化
     }));
   } catch {}
@@ -1812,6 +1889,7 @@ function loadPrefs() {
     if (['list', 'calendar'].includes(p.layout)) state.layout = p.layout;
     if (['section', 'priority', 'due', 'created', 'manual'].includes(p.sort)) state.sort = p.sort;
     if (['month', 'week'].includes(p.calMode)) state.calMode = p.calMode;
+    state.ganttOn = !!p.ganttOn;
     if (p.tlMode === 'pinned') state.tlMode = 'pinned';
   } catch {}
 }

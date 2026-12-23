@@ -115,7 +115,9 @@
     <form id="quick-add" class="quick-add" autocomplete="off">
       <span class="qa-plus" aria-hidden="true">+</span>
       <input type="text" id="qa-title" placeholder="添加任务，回车提交…" maxlength="200" required>
-      <input type="date" id="qa-due" class="qa-due" title="截止日期">
+      <input type="date" id="qa-start" class="qa-due" title="开始日期" aria-label="开始日期">
+      <span class="qa-range" aria-hidden="true">→</span>
+      <input type="date" id="qa-due" class="qa-due" title="截止日期" aria-label="截止日期">
       <select id="qa-tag" title="标签"><option value="">无标签</option></select>
       <select id="qa-priority" title="优先级">
         <option value="1">P1 高</option>
@@ -146,12 +148,16 @@
             <button class="txt-btn active" data-mode="month">月 MONTH</button>
             <button class="txt-btn" data-mode="week">周 WEEK</button>
           </div>
+          <button class="txt-btn boxed" id="cal-gantt-toggle" title="甘特图模式" hidden>甘特 GANTT</button>
           <span class="cal-hint" id="cal-hint"></span>
         </div>
         <div class="cal-grid cal-weekdays">
           <span>一 MON</span><span>二 TUE</span><span>三 WED</span><span>四 THU</span><span>五 FRI</span><span>六 SAT</span><span>日 SUN</span>
         </div>
-        <div class="cal-grid" id="cal-grid"></div>
+        <div class="cal-week-body" id="cal-week-body">
+          <div class="cal-grid" id="cal-grid"></div>
+          <div id="cal-gantt" class="cal-gantt" hidden></div>
+        </div>
         <div class="day-panel" id="day-panel" hidden>
           <div class="day-panel-head">
             <strong id="day-panel-title"></strong>
@@ -236,6 +242,10 @@
         <span class="fld-label">TAG <i>/ 标签</i></span>
         <input type="text" id="ed-tag" list="tag-list" maxlength="50" placeholder="工作 / 学习">
         <datalist id="tag-list"></datalist>
+      </label>
+      <label class="fld">
+        <span class="fld-label">START DATE <i>/ 开始日期</i></span>
+        <input type="date" id="ed-start">
       </label>
       <label class="fld">
         <span class="fld-label">DUE DATE</span>

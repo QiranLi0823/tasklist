@@ -35,6 +35,7 @@ if (!cols.includes('sort_order')) {
 if (!cols.includes('due_time')) db.exec(`ALTER TABLE tasks ADD COLUMN due_time TEXT`);
 if (!cols.includes('subtasks')) db.exec(`ALTER TABLE tasks ADD COLUMN subtasks TEXT NOT NULL DEFAULT '[]'`);
 if (!cols.includes('deleted_at')) db.exec(`ALTER TABLE tasks ADD COLUMN deleted_at TEXT`);   // 非空 = 在垃圾桶
+if (!cols.includes('start_date')) db.exec(`ALTER TABLE tasks ADD COLUMN start_date TEXT`);   // 跨日任务的开始日（可空，空=单日）
 
 // 标签表（可管理的标签库；任务上的自由标签会自动登记进来）
 db.exec(`
@@ -214,6 +215,8 @@ function validate(body, partial = false) {
   if (t.priority !== undefined && ![1, 2, 3].includes(Number(t.priority))) errors.push('priority 须为 1/2/3');
   if (t.due_date !== undefined && t.due_date !== null && t.due_date !== ''
       && !/^\d{4}-\d{2}-\d{2}$/.test(t.due_date)) errors.push('due_date 格式须为 YYYY-MM-DD');
+  if (t.start_date !== undefined && t.start_date !== null && t.start_date !== ''
+      && !/^\d{4}-\d{2}-\d{2}$/.test(t.start_date)) errors.push('start_date 格式须为 YYYY-MM-DD');
   if (t.done !== undefined && ![0, 1].includes(Number(t.done))) errors.push('done 须为 0/1');
   if (t.notes !== undefined && String(t.notes).length > 2000) errors.push('notes 过长（最多 2000 字）');
   if (t.tag !== undefined && String(t.tag).trim().length > 50) errors.push('tag 过长（最多 50 字）');
@@ -235,9 +238,12 @@ app.post('/api/tasks', (req, res) => {
   const errors = validate(req.body);
   if (errors.length) return res.status(400).json({ errors });
   const b = req.body;
+  if (b.start_date && b.due_date && b.start_date > b.due_date) {
+    return res.status(400).json({ errors: ['start_date 不能晚于 due_date'] });
+  }
   const info = db.prepare(
-    `INSERT INTO tasks (title, notes, tag, priority, due_date, due_time, subtasks, sort_order)
-     VALUES (@title, @notes, @tag, @priority, @due_date, @due_time, @subtasks,
+    `INSERT INTO tasks (title, notes, tag, priority, due_date, due_time, start_date, subtasks, sort_order)
+     VALUES (@title, @notes, @tag, @priority, @due_date, @due_time, @start_date, @subtasks,
              COALESCE((SELECT MAX(sort_order) FROM tasks), 0) + 1)`
   ).run({
     title: b.title.trim(),
@@ -246,6 +252,7 @@ app.post('/api/tasks', (req, res) => {
     priority: Number(b.priority || 2),
     due_date: b.due_date || null,
     due_time: b.due_time || null,
+    start_date: b.start_date || null,
     subtasks: JSON.stringify(normalizeSubtasks(b.subtasks)),
   });
   if (b.tag && String(b.tag).trim()) {
@@ -255,7 +262,7 @@ app.post('/api/tasks', (req, res) => {
 });
 
 // 更新（含勾选完成）——只接受白名单字段
-const EDITABLE_FIELDS = ['title', 'notes', 'tag', 'priority', 'due_date', 'due_time', 'subtasks', 'done'];
+const EDITABLE_FIELDS = ['title', 'notes', 'tag', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done'];
 
 app.put('/api/tasks/:id', (req, res) => {
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
@@ -272,11 +279,15 @@ app.put('/api/tasks/:id', (req, res) => {
   merged.done = Number(merged.done);
   if (merged.due_date === '') merged.due_date = null;
   if (merged.due_time === '') merged.due_time = null;
+  if (merged.start_date === '') merged.start_date = null;
+  if (merged.start_date && merged.due_date && merged.start_date > merged.due_date) {
+    return res.status(400).json({ errors: ['start_date 不能晚于 due_date'] });
+  }
   merged.subtasks = JSON.stringify(normalizeSubtasks(merged.subtasks));
 
   db.prepare(
     `UPDATE tasks SET title=@title, notes=@notes, tag=@tag, priority=@priority,
-       due_date=@due_date, due_time=@due_time, subtasks=@subtasks, done=@done,
+       due_date=@due_date, due_time=@due_time, start_date=@start_date, subtasks=@subtasks, done=@done,
        updated_at=datetime('now')
      WHERE id=@id`
   ).run({
@@ -287,6 +298,7 @@ app.put('/api/tasks/:id', (req, res) => {
     priority: merged.priority,
     due_date: merged.due_date,
     due_time: merged.due_time,
+    start_date: merged.start_date,
     subtasks: merged.subtasks,
     done: merged.done,
   });
