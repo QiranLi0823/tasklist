@@ -1,16 +1,70 @@
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const express = require('express');
 const Database = require('better-sqlite3');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const SESSION_DAYS = 30;
+const SESSION_COOKIE = 'sid';
 
 // 数据目录（存放 SQLite 文件，部署时挂载此目录即可持久化）
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new Database(path.join(DATA_DIR, 'tasks.db'));
 db.pragma('journal_mode = WAL');
+
+// ═══════════ 账号 / 会话 / 设置 ═══════════
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    salt          TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user',   -- admin | user
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token      TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
+// 密码哈希（scrypt，Node 内置，避免引入原生依赖）
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), salt, 64).toString('hex');
+}
+const newSalt = () => crypto.randomBytes(16).toString('hex');
+function verifyPassword(password, salt, hash) {
+  return hashPassword(password, salt) === hash;
+}
+
+// bootstrap 管理员：无 admin 时自动创建
+function ensureAdmin() {
+  if (db.prepare(`SELECT 1 FROM users WHERE role = 'admin' LIMIT 1`).get()) return;
+  const username = (process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
+  const password = process.env.ADMIN_PASSWORD || crypto.randomBytes(6).toString('base64url');
+  const salt = newSalt();
+  db.prepare(`INSERT INTO users (username, password_hash, salt, role) VALUES (?, ?, ?, 'admin')`)
+    .run(username, hashPassword(password, salt), salt);
+  if (process.env.ADMIN_PASSWORD) {
+    console.log(`[admin] 管理员账号已创建：${username}（密码来自 ADMIN_PASSWORD）`);
+  } else {
+    console.log(`[admin] 管理员账号已创建，请尽快登录：\n  用户名：${username}\n  初始密码：${password}`);
+  }
+}
+ensureAdmin();
+const adminId = db.prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`).get().id;
+
+// ═══════════ 业务表（含 user_id 迁移） ═══════════
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS tasks (
@@ -24,31 +78,132 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
-`);
-
-// 兼容旧库：补充新列（手动排序 / 截止时间 / 子任务）
-const cols = db.prepare(`PRAGMA table_info(tasks)`).all().map((c) => c.name);
-if (!cols.includes('sort_order')) {
-  db.exec(`ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
-  db.exec(`UPDATE tasks SET sort_order = id`);
-}
-if (!cols.includes('due_time')) db.exec(`ALTER TABLE tasks ADD COLUMN due_time TEXT`);
-if (!cols.includes('subtasks')) db.exec(`ALTER TABLE tasks ADD COLUMN subtasks TEXT NOT NULL DEFAULT '[]'`);
-if (!cols.includes('deleted_at')) db.exec(`ALTER TABLE tasks ADD COLUMN deleted_at TEXT`);   // 非空 = 在垃圾桶
-if (!cols.includes('start_date')) db.exec(`ALTER TABLE tasks ADD COLUMN start_date TEXT`);   // 跨日任务的开始日（可空，空=单日）
-
-// 标签表（可管理的标签库；任务上的自由标签会自动登记进来）
-db.exec(`
+  CREATE TABLE IF NOT EXISTS exams (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject      TEXT NOT NULL,
+    teacher      TEXT NOT NULL DEFAULT '',
+    exam_date    TEXT NOT NULL,               -- YYYY-MM-DD
+    start_time   TEXT NOT NULL,               -- HH:MM
+    duration_min INTEGER NOT NULL DEFAULT 110,
+    end_time     TEXT NOT NULL,               -- HH:MM（自动算，可改）
+    campus       TEXT NOT NULL DEFAULT '',
+    room         TEXT NOT NULL DEFAULT '',
+    inv_a        TEXT NOT NULL DEFAULT '',    -- 监考甲
+    inv_b        TEXT NOT NULL DEFAULT '',    -- 监考乙
+    a_is_teacher INTEGER NOT NULL DEFAULT 0,  -- 监考甲=任课老师
+    department   TEXT NOT NULL DEFAULT '',    -- 开课院系
+    arrive_min   INTEGER NOT NULL DEFAULT 20, -- 任务提前量（分钟）
+    priority     INTEGER NOT NULL DEFAULT 2,  -- 同步任务的优先级
+    task_id      INTEGER,                     -- 关联任务
+    notes        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at   TEXT
+  );
   CREATE TABLE IF NOT EXISTS tags (
     name       TEXT PRIMARY KEY,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS options (
+    kind       TEXT NOT NULL,                 -- campus | department
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, name)
+  );
+  CREATE TABLE IF NOT EXISTS semesters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,                 -- 由起始日自动推导
+    start_date TEXT NOT NULL UNIQUE,          -- 教学周第 1 周的周一
+    weeks      INTEGER NOT NULL DEFAULT 20,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
+
+// tasks 兼容旧库：补充新列（手动排序 / 截止时间 / 子任务 / 跨日 / 归属用户）
 {
-  const insTag = db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`);
-  ['工作', '学习', '生活'].forEach((t) => insTag.run(t));
-  db.prepare(`SELECT DISTINCT tag FROM tasks WHERE tag != ''`).all().forEach((r) => insTag.run(r.tag));
+  const cols = db.prepare(`PRAGMA table_info(tasks)`).all().map((c) => c.name);
+  if (!cols.includes('sort_order')) {
+    db.exec(`ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`UPDATE tasks SET sort_order = id`);
+  }
+  if (!cols.includes('due_time')) db.exec(`ALTER TABLE tasks ADD COLUMN due_time TEXT`);
+  if (!cols.includes('subtasks')) db.exec(`ALTER TABLE tasks ADD COLUMN subtasks TEXT NOT NULL DEFAULT '[]'`);
+  if (!cols.includes('deleted_at')) db.exec(`ALTER TABLE tasks ADD COLUMN deleted_at TEXT`);
+  if (!cols.includes('start_date')) db.exec(`ALTER TABLE tasks ADD COLUMN start_date TEXT`);
+  if (!cols.includes('user_id')) {
+    db.exec(`ALTER TABLE tasks ADD COLUMN user_id INTEGER`);
+    db.prepare(`UPDATE tasks SET user_id = ? WHERE user_id IS NULL`).run(adminId);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id)`);
 }
+
+// exams 兼容旧库：my_role / 归属用户
+{
+  const cols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
+  if (!cols.includes('my_role')) db.exec(`ALTER TABLE exams ADD COLUMN my_role TEXT NOT NULL DEFAULT 'a'`);
+  if (!cols.includes('user_id')) {
+    db.exec(`ALTER TABLE exams ADD COLUMN user_id INTEGER`);
+    db.prepare(`UPDATE exams SET user_id = ? WHERE user_id IS NULL`).run(adminId);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_exams_user ON exams(user_id)`);
+}
+
+// tags / options / semesters：改为按用户（重建表 + 迁移到管理员名下）
+function migrateUserTable(table, createSql) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (cols.includes('user_id')) return;
+  db.transaction(() => {
+    db.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
+    db.exec(createSql);
+    db.exec(`DROP TABLE ${table}_old`);
+  })();
+}
+
+migrateUserTable('tags', `
+  CREATE TABLE tags (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, name)
+  );
+  INSERT INTO tags (user_id, name, created_at) SELECT ${adminId}, name, created_at FROM tags_old;
+`);
+
+migrateUserTable('options', `
+  CREATE TABLE options (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, kind, name)
+  );
+  INSERT INTO options (user_id, kind, name, created_at) SELECT ${adminId}, kind, name, created_at FROM options_old;
+`);
+
+migrateUserTable('semesters', `
+  CREATE TABLE semesters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    weeks      INTEGER NOT NULL DEFAULT 20,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, start_date)
+  );
+  INSERT INTO semesters (user_id, name, start_date, weeks, created_at) SELECT ${adminId}, name, start_date, weeks, created_at FROM semesters_old;
+`);
+
+// 默认标签 + 从管理员任务自动登记标签
+{
+  const insTag = db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`);
+  ['工作', '学习', '生活'].forEach((t) => insTag.run(adminId, t));
+  db.prepare(`SELECT DISTINCT tag FROM tasks WHERE tag != '' AND user_id = ?`).all(adminId)
+    .forEach((r) => insTag.run(adminId, r.tag));
+}
+
+// ═══════════ 基础工具 ═══════════
 
 // 子任务规范化：[{text, done}] JSON，最多 50 条
 function normalizeSubtasks(raw) {
@@ -74,17 +229,188 @@ function weekRange() {
   };
 }
 
+// ═══════════ 认证辅助 ═══════════
+
+const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, created_at: u.created_at });
+
+function parseCookies(req) {
+  const out = {};
+  const h = req.headers.cookie || '';
+  for (const part of h.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function sessionExpiry() {
+  return new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
+}
+function setSessionCookie(res, token) {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
+}
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+}
+function createSession(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`).run(token, userId, sessionExpiry());
+  return token;
+}
+function requireAuth(req, res, next) {
+  const token = parseCookies(req)[SESSION_COOKIE];
+  if (!token) return res.status(401).json({ error: '未登录' });
+  const sess = db.prepare(`SELECT * FROM sessions WHERE token = ?`).get(token);
+  if (!sess || sess.expires_at < new Date().toISOString()) return res.status(401).json({ error: '登录已过期' });
+  const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(sess.user_id);
+  if (!user) return res.status(401).json({ error: '账号不存在' });
+  req.user = user;
+  req.token = token;
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') return res.status(403).json({ error: '需要管理员权限' });
+  next();
+}
+
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ---------- API ----------
+// ═══════════ 认证接口（公开） ═══════════
 
-// 列表：?view=all|today|week|backlog|done 或 ?status=&due= & tag=xxx & sort=priority|due|created|manual
+app.post('/api/auth/register', (req, res) => {
+  const b = req.body || {};
+  const username = String(b.username || '').trim();
+  const password = String(b.password || '');
+  const invite = String(b.invite || '').trim();
+  if (!/^[\w\u4e00-\u9fa5-]{2,30}$/.test(username)) {
+    return res.status(400).json({ error: '用户名需 2-30 字，仅限字母/数字/下划线/中文' });
+  }
+  if (password.length < 6 || password.length > 100) return res.status(400).json({ error: '密码需 6-100 位' });
+  const currentInvite = (db.prepare(`SELECT value FROM settings WHERE key = 'invite_code'`).get() || {}).value || '';
+  if (!currentInvite) return res.status(403).json({ error: '当前未开放注册（管理员尚未设置邀请码）' });
+  if (invite !== currentInvite) return res.status(403).json({ error: '邀请码错误' });
+  if (db.prepare(`SELECT 1 FROM users WHERE username = ?`).get(username)) {
+    return res.status(409).json({ error: '用户名已存在' });
+  }
+  const salt = newSalt();
+  const info = db.prepare(`INSERT INTO users (username, password_hash, salt, role) VALUES (?, ?, ?, 'user')`)
+    .run(username, hashPassword(password, salt), salt);
+  const uid = info.lastInsertRowid;
+  const insTag = db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`);
+  ['工作', '学习', '生活'].forEach((t) => insTag.run(uid, t));
+  res.status(201).json({ ok: true, username });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const b = req.body || {};
+  const username = String(b.username || '').trim();
+  const password = String(b.password || '');
+  const user = db.prepare(`SELECT * FROM users WHERE username = ?`).get(username);
+  if (!user || !verifyPassword(password, user.salt, user.password_hash)) {
+    return res.status(401).json({ error: '用户名或密码错误' });
+  }
+  const token = createSession(user.id);
+  setSessionCookie(res, token);
+  res.json({ ok: true, user: publicUser(user) });
+});
+
+// 以下 /api 一律要求登录
+app.use('/api', requireAuth);
+
+app.post('/api/auth/logout', (req, res) => {
+  db.prepare(`DELETE FROM sessions WHERE token = ?`).run(req.token);
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', (req, res) => res.json(publicUser(req.user)));
+
+// 自助注销：删账号 + 级联删其全部数据（管理员不能注销）
+app.delete('/api/auth/me', (req, res) => {
+  if (req.user.role === 'admin') return res.status(403).json({ error: '管理员账号不能注销' });
+  const uid = req.user.id;
+  db.transaction(() => {
+    db.prepare(`DELETE FROM tasks WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM exams WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM semesters WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM tags WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM options WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM users WHERE id = ?`).run(uid);
+  })();
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+// 清空当前账号的全部数据（保留账号）
+app.delete('/api/me/data', (req, res) => {
+  const uid = req.user.id;
+  const info = db.transaction(() => ({
+    tasks: db.prepare(`DELETE FROM tasks WHERE user_id = ?`).run(uid).changes,
+    exams: db.prepare(`DELETE FROM exams WHERE user_id = ?`).run(uid).changes,
+    semesters: db.prepare(`DELETE FROM semesters WHERE user_id = ?`).run(uid).changes,
+    tags: db.prepare(`DELETE FROM tags WHERE user_id = ?`).run(uid).changes,
+    options: db.prepare(`DELETE FROM options WHERE user_id = ?`).run(uid).changes,
+  }))();
+  res.json({ ok: true, deleted: info });
+});
+
+// ═══════════ 管理员接口 ═══════════
+
+app.get('/api/admin/users', requireAdmin, (req, res) => {
+  res.json(db.prepare(`SELECT id, username, role, created_at FROM users ORDER BY id`).all());
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.user.id) return res.status(400).json({ error: '不能删除自己' });
+  const u = db.prepare(`SELECT id FROM users WHERE id = ?`).get(id);
+  if (!u) return res.status(404).json({ error: '账号不存在' });
+  db.transaction(() => {
+    db.prepare(`DELETE FROM tasks WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM exams WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM semesters WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM tags WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM options WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(id);
+    db.prepare(`DELETE FROM users WHERE id = ?`).run(id);
+  })();
+  res.json({ ok: true });
+});
+
+// 管理员修改任意账号密码
+app.put('/api/admin/users/:id/password', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!db.prepare(`SELECT 1 FROM users WHERE id = ?`).get(id)) return res.status(404).json({ error: '账号不存在' });
+  const password = String((req.body || {}).password || '');
+  if (password.length < 6 || password.length > 100) return res.status(400).json({ error: '密码需 6-100 位' });
+  const salt = newSalt();
+  db.prepare(`UPDATE users SET password_hash = ?, salt = ? WHERE id = ?`).run(hashPassword(password, salt), salt, id);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/invite', requireAdmin, (req, res) => {
+  const v = (db.prepare(`SELECT value FROM settings WHERE key = 'invite_code'`).get() || {}).value || '';
+  res.json({ invite: v });
+});
+
+app.put('/api/admin/invite', requireAdmin, (req, res) => {
+  const invite = String((req.body || {}).invite || '').trim();
+  if (!invite || invite.length > 50) return res.status(400).json({ error: '邀请码必填且 ≤50 字' });
+  db.prepare(`INSERT INTO settings (key, value) VALUES ('invite_code', ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(invite);
+  res.json({ ok: true, invite });
+});
+
+// ═══════════ 任务 ═══════════
+
+// 列表：?view=all|today|week|backlog|done 或 ?status=&due=&tag=&sort=&q=
 app.get('/api/tasks', (req, res) => {
+  const uid = req.user.id;
   const { status = 'all', tag, due, sort = 'priority', view, q } = req.query;
-  const where = [];
-  const params = {};
+  const where = ['user_id = @uid'];
+  const params = { uid };
   const today = localToday();
   const { start: wkStart, end: wkEnd } = weekRange();
 
@@ -115,7 +441,6 @@ app.get('/api/tasks', (req, res) => {
   }
   if (tag) { where.push('tag = @tag'); params.tag = tag; }
   if (q && String(q).trim()) {
-    // 转义 LIKE 通配符（% _ \），避免用户输入被当作通配符
     const like = String(q).trim().replace(/[\\%_]/g, (c) => '\\' + c);
     where.push(`(title LIKE @q ESCAPE '\\' OR notes LIKE @q ESCAPE '\\' OR tag LIKE @q ESCAPE '\\')`);
     params.q = `%${like}%`;
@@ -129,37 +454,37 @@ app.get('/api/tasks', (req, res) => {
     manual: `done ASC, sort_order ASC, id ASC`,
   };
   const orderSql = view === 'trash' ? 'deleted_at DESC, id DESC' : (orders[sort] || orders.priority);
-  const sql = `SELECT * FROM tasks
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY ${orderSql}`;
+  const sql = `SELECT * FROM tasks WHERE ${where.join(' AND ')} ORDER BY ${orderSql}`;
   res.json(db.prepare(sql).all(params));
 });
 
 // 手动排序：按传入 id 顺序重排
 app.post('/api/tasks/reorder', (req, res) => {
+  const uid = req.user.id;
   const { ids } = req.body || {};
   if (!Array.isArray(ids) || !ids.length
       || !ids.every((x) => Number.isInteger(Number(x)))) {
     return res.status(400).json({ error: 'ids 须为整数数组' });
   }
-  const upd = db.prepare(`UPDATE tasks SET sort_order = @order, updated_at = datetime('now') WHERE id = @id AND deleted_at IS NULL`);
+  const upd = db.prepare(`UPDATE tasks SET sort_order = @order, updated_at = datetime('now') WHERE id = @id AND user_id = @uid AND deleted_at IS NULL`);
   db.transaction(() => {
-    ids.forEach((id, i) => upd.run({ order: i + 1, id: Number(id) }));
+    ids.forEach((id, i) => upd.run({ order: i + 1, id: Number(id), uid }));
   })();
   res.json({ ok: true });
 });
 
 // 标签库（含未使用的），附任务计数（不含垃圾桶内任务）
 app.get('/api/tags', (req, res) => {
+  const uid = req.user.id;
   res.json(db.prepare(`
     SELECT u.tag AS tag, COALESCE(c.count, 0) AS count FROM (
-      SELECT name AS tag FROM tags
-      UNION SELECT DISTINCT tag FROM tasks WHERE tag != '' AND deleted_at IS NULL
+      SELECT name AS tag FROM tags WHERE user_id = @uid
+      UNION SELECT DISTINCT tag FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid
     ) u
-    LEFT JOIN (SELECT tag, COUNT(*) AS count FROM tasks WHERE tag != '' AND deleted_at IS NULL GROUP BY tag) c
+    LEFT JOIN (SELECT tag, COUNT(*) AS count FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid GROUP BY tag) c
       ON c.tag = u.tag
     ORDER BY u.tag
-  `).all());
+  `).all({ uid }));
 });
 
 function validTagName(name) {
@@ -168,39 +493,42 @@ function validTagName(name) {
 
 // 新增标签
 app.post('/api/tags', (req, res) => {
+  const uid = req.user.id;
   const name = String((req.body || {}).name || '').trim();
   if (!validTagName(name)) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
-  const exists = db.prepare(`SELECT 1 FROM tags WHERE name = ?`).get(name)
-    || db.prepare(`SELECT 1 FROM tasks WHERE tag = ? LIMIT 1`).get(name);
+  const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name)
+    || db.prepare(`SELECT 1 FROM tasks WHERE user_id = ? AND tag = ? LIMIT 1`).get(uid, name);
   if (exists) return res.status(409).json({ error: '标签已存在' });
-  db.prepare(`INSERT INTO tags (name) VALUES (?)`).run(name);
+  db.prepare(`INSERT INTO tags (user_id, name) VALUES (?, ?)`).run(uid, name);
   res.status(201).json({ ok: true, tag: name });
 });
 
 // 重命名标签（同步更新所有关联任务）
 app.put('/api/tags/:name', (req, res) => {
+  const uid = req.user.id;
   const old = req.params.name;
   const name = String((req.body || {}).name || '').trim();
   if (!validTagName(name)) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
   if (name !== old) {
-    const exists = db.prepare(`SELECT 1 FROM tags WHERE name = ?`).get(name)
-      || db.prepare(`SELECT 1 FROM tasks WHERE tag = ? LIMIT 1`).get(name);
+    const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name)
+      || db.prepare(`SELECT 1 FROM tasks WHERE user_id = ? AND tag = ? LIMIT 1`).get(uid, name);
     if (exists) return res.status(409).json({ error: '目标标签已存在' });
   }
   const updated = db.transaction(() => {
-    db.prepare(`DELETE FROM tags WHERE name = ?`).run(old);
-    db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`).run(name);
-    return db.prepare(`UPDATE tasks SET tag = ?, updated_at = datetime('now') WHERE tag = ?`).run(name, old).changes;
+    db.prepare(`DELETE FROM tags WHERE user_id = ? AND name = ?`).run(uid, old);
+    db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, name);
+    return db.prepare(`UPDATE tasks SET tag = ?, updated_at = datetime('now') WHERE user_id = ? AND tag = ?`).run(name, uid, old).changes;
   })();
   res.json({ ok: true, from: old, to: name, updated });
 });
 
 // 删除标签（关联任务清空标签）
 app.delete('/api/tags/:name', (req, res) => {
+  const uid = req.user.id;
   const name = req.params.name;
   const cleared = db.transaction(() => {
-    db.prepare(`DELETE FROM tags WHERE name = ?`).run(name);
-    return db.prepare(`UPDATE tasks SET tag = '', updated_at = datetime('now') WHERE tag = ?`).run(name).changes;
+    db.prepare(`DELETE FROM tags WHERE user_id = ? AND name = ?`).run(uid, name);
+    return db.prepare(`UPDATE tasks SET tag = '', updated_at = datetime('now') WHERE user_id = ? AND tag = ?`).run(uid, name).changes;
   })();
   res.json({ ok: true, cleared });
 });
@@ -235,6 +563,7 @@ function validate(body, partial = false) {
 
 // 新建
 app.post('/api/tasks', (req, res) => {
+  const uid = req.user.id;
   const errors = validate(req.body);
   if (errors.length) return res.status(400).json({ errors });
   const b = req.body;
@@ -242,10 +571,11 @@ app.post('/api/tasks', (req, res) => {
     return res.status(400).json({ errors: ['start_date 不能晚于 due_date'] });
   }
   const info = db.prepare(
-    `INSERT INTO tasks (title, notes, tag, priority, due_date, due_time, start_date, subtasks, sort_order)
-     VALUES (@title, @notes, @tag, @priority, @due_date, @due_time, @start_date, @subtasks,
-             COALESCE((SELECT MAX(sort_order) FROM tasks), 0) + 1)`
+    `INSERT INTO tasks (user_id, title, notes, tag, priority, due_date, due_time, start_date, subtasks, sort_order)
+     VALUES (@uid, @title, @notes, @tag, @priority, @due_date, @due_time, @start_date, @subtasks,
+             COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
   ).run({
+    uid,
     title: b.title.trim(),
     notes: (b.notes || '').toString(),
     tag: (b.tag || '').toString().trim(),
@@ -256,7 +586,7 @@ app.post('/api/tasks', (req, res) => {
     subtasks: JSON.stringify(normalizeSubtasks(b.subtasks)),
   });
   if (b.tag && String(b.tag).trim()) {
-    db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`).run(String(b.tag).trim());
+    db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, String(b.tag).trim());
   }
   res.status(201).json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid));
 });
@@ -265,7 +595,8 @@ app.post('/api/tasks', (req, res) => {
 const EDITABLE_FIELDS = ['title', 'notes', 'tag', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done'];
 
 app.put('/api/tasks/:id', (req, res) => {
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+  const uid = req.user.id;
+  const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(req.params.id, uid);
   if (!task) return res.status(404).json({ error: '任务不存在' });
   const errors = validate(req.body, true);
   if (errors.length) return res.status(400).json({ errors });
@@ -289,9 +620,10 @@ app.put('/api/tasks/:id', (req, res) => {
     `UPDATE tasks SET title=@title, notes=@notes, tag=@tag, priority=@priority,
        due_date=@due_date, due_time=@due_time, start_date=@start_date, subtasks=@subtasks, done=@done,
        updated_at=datetime('now')
-     WHERE id=@id`
+     WHERE id=@id AND user_id=@uid`
   ).run({
     id: task.id,
+    uid,
     title: merged.title,
     notes: merged.notes || '',
     tag: merged.tag || '',
@@ -302,15 +634,15 @@ app.put('/api/tasks/:id', (req, res) => {
     subtasks: merged.subtasks,
     done: merged.done,
   });
-  if (merged.tag) db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`).run(merged.tag);
+  if (merged.tag) db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, merged.tag);
   res.json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
 });
 
 // 删除（软删除 → 移入垃圾桶）
 app.delete('/api/tasks/:id', (req, res) => {
   const info = db.prepare(
-    `UPDATE tasks SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`
-  ).run(req.params.id);
+    `UPDATE tasks SET deleted_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL`
+  ).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '任务不存在' });
   res.json({ ok: true, trashed: true });
 });
@@ -318,8 +650,8 @@ app.delete('/api/tasks/:id', (req, res) => {
 // 从垃圾桶恢复
 app.post('/api/tasks/:id/restore', (req, res) => {
   const info = db.prepare(
-    `UPDATE tasks SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND deleted_at IS NOT NULL`
-  ).run(req.params.id);
+    `UPDATE tasks SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`
+  ).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '任务不在垃圾桶中' });
   res.json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id));
 });
@@ -327,63 +659,25 @@ app.post('/api/tasks/:id/restore', (req, res) => {
 // 清理已完成（软删除 → 移入垃圾桶）
 app.delete('/api/tasks-done', (req, res) => {
   const info = db.prepare(
-    `UPDATE tasks SET deleted_at = datetime('now') WHERE done = 1 AND deleted_at IS NULL`
-  ).run();
+    `UPDATE tasks SET deleted_at = datetime('now') WHERE user_id = ? AND done = 1 AND deleted_at IS NULL`
+  ).run(req.user.id);
   res.json({ ok: true, deleted: info.changes });
 });
 
 // 彻底删除单条（仅限垃圾桶内）
 app.delete('/api/trash/:id', (req, res) => {
-  const info = db.prepare(`DELETE FROM tasks WHERE id = ? AND deleted_at IS NOT NULL`).run(req.params.id);
+  const info = db.prepare(`DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '任务不在垃圾桶中' });
   res.json({ ok: true });
 });
 
 // 清空垃圾桶
 app.delete('/api/trash', (req, res) => {
-  const info = db.prepare(`DELETE FROM tasks WHERE deleted_at IS NOT NULL`).run();
+  const info = db.prepare(`DELETE FROM tasks WHERE user_id = ? AND deleted_at IS NOT NULL`).run(req.user.id);
   res.json({ ok: true, deleted: info.changes });
 });
 
 // ═══════════ 考试安排模块 ═══════════
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS exams (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    subject      TEXT NOT NULL,
-    teacher      TEXT NOT NULL DEFAULT '',
-    exam_date    TEXT NOT NULL,               -- YYYY-MM-DD
-    start_time   TEXT NOT NULL,               -- HH:MM
-    duration_min INTEGER NOT NULL DEFAULT 110,
-    end_time     TEXT NOT NULL,               -- HH:MM（自动算，可改）
-    campus       TEXT NOT NULL DEFAULT '',
-    room         TEXT NOT NULL DEFAULT '',
-    inv_a        TEXT NOT NULL DEFAULT '',    -- 监考甲
-    inv_b        TEXT NOT NULL DEFAULT '',    -- 监考乙
-    a_is_teacher INTEGER NOT NULL DEFAULT 0,  -- 监考甲=任课老师
-    department   TEXT NOT NULL DEFAULT '',    -- 开课院系
-    arrive_min   INTEGER NOT NULL DEFAULT 20, -- 任务提前量（分钟）
-    priority     INTEGER NOT NULL DEFAULT 2,  -- 同步任务的优先级
-    task_id      INTEGER,                     -- 关联任务
-    notes        TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    deleted_at   TEXT
-  );
-  CREATE TABLE IF NOT EXISTS options (
-    kind       TEXT NOT NULL,                 -- campus | department
-    name       TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (kind, name)
-  );
-`);
-
-// 兼容旧库：补充 my_role（我的监考身份：'a'=监考甲 / 'b'=监考乙）
-// 该槽位不存名字、渲染为"我"，搭档姓名存到另一槽位
-const examCols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
-if (!examCols.includes('my_role')) {
-  db.exec(`ALTER TABLE exams ADD COLUMN my_role TEXT NOT NULL DEFAULT 'a'`);
-}
 
 function addDaysSrv(base, n) {
   const [y, m, d] = base.split('-').map(Number);
@@ -398,7 +692,6 @@ function minToTime(t) {
   return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
 }
 function examTaskTitle(x) {
-  // my_role 槽位是"我"（不存名字），另一槽位是搭档姓名
   const a = x.my_role === 'a' ? '我' : (x.inv_a || '');
   const b = x.my_role === 'b' ? '我' : (x.inv_b || '');
   const invs = [a, b].filter(Boolean).join('/');
@@ -415,20 +708,20 @@ function examTaskDue(x) {
 function syncExamTask(x) {
   const title = examTaskTitle(x);
   const { due_date, due_time } = examTaskDue(x);
-  let task = x.task_id ? db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(x.task_id) : null;
+  let task = x.task_id ? db.prepare(`SELECT * FROM tasks WHERE id = ? AND user_id = ?`).get(x.task_id, x.user_id) : null;
   if (task && task.deleted_at) task = null;   // 任务在垃圾桶则不复活
   if (task) {
     db.prepare(
-      `UPDATE tasks SET title=?, due_date=?, due_time=?, priority=?, updated_at=datetime('now') WHERE id=?`
-    ).run(title, due_date, due_time, x.priority, task.id);
+      `UPDATE tasks SET title=?, due_date=?, due_time=?, priority=?, updated_at=datetime('now') WHERE id=? AND user_id=?`
+    ).run(title, due_date, due_time, x.priority, task.id, x.user_id);
     return task.id;
   }
   const info = db.prepare(
-    `INSERT INTO tasks (title, tag, priority, due_date, due_time, sort_order)
-     VALUES (@title, '考试', @priority, @due_date, @due_time,
-             COALESCE((SELECT MAX(sort_order) FROM tasks), 0) + 1)`
-  ).run({ title, priority: x.priority, due_date, due_time });
-  db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES ('考试')`).run();
+    `INSERT INTO tasks (user_id, title, tag, priority, due_date, due_time, sort_order)
+     VALUES (@uid, @title, '考试', @priority, @due_date, @due_time,
+             COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
+  ).run({ uid: x.user_id, title, priority: x.priority, due_date, due_time });
+  db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, '考试')`).run(x.user_id);
   return info.lastInsertRowid;
 }
 
@@ -460,18 +753,21 @@ function validateExam(b, partial) {
 
 // 列表（?view=trash 取垃圾桶）
 app.get('/api/exams', (req, res) => {
+  const uid = req.user.id;
   const sql = req.query.view === 'trash'
-    ? `SELECT * FROM exams WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`
-    : `SELECT * FROM exams WHERE deleted_at IS NULL ORDER BY exam_date ASC, start_time ASC, id ASC`;
-  res.json(db.prepare(sql).all());
+    ? `SELECT * FROM exams WHERE user_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`
+    : `SELECT * FROM exams WHERE user_id = ? AND deleted_at IS NULL ORDER BY exam_date ASC, start_time ASC, id ASC`;
+  res.json(db.prepare(sql).all(uid));
 });
 
 // 新建考试（自动同步生成监考任务）
 app.post('/api/exams', (req, res) => {
+  const uid = req.user.id;
   const errors = validateExam(req.body, false);
   if (errors.length) return res.status(400).json({ errors });
   const b = req.body;
   const x = {
+    user_id: uid,
     subject: b.subject.trim(),
     teacher: String(b.teacher || '').trim(),
     exam_date: b.exam_date,
@@ -482,8 +778,8 @@ app.post('/api/exams', (req, res) => {
     room: String(b.room || '').trim(),
     inv_a: String(b.inv_a || '').trim(),
     inv_b: String(b.inv_b || '').trim(),
-    a_is_teacher: b.a_is_teacher ? 1 : 0,   // 复用为"搭档是任课老师"标记
-    my_role: b.my_role === 'b' ? 'b' : 'a', // 我的监考身份槽位（该槽不存名字）
+    a_is_teacher: b.a_is_teacher ? 1 : 0,
+    my_role: b.my_role === 'b' ? 'b' : 'a',
     department: String(b.department || '').trim(),
     arrive_min: b.arrive_min === undefined || b.arrive_min === '' ? 20 : Number(b.arrive_min),
     priority: Number(b.priority || 2),
@@ -498,9 +794,9 @@ app.post('/api/exams', (req, res) => {
     x.end_time = minToTime(timeToMin(x.start_time) + x.duration_min);
   }
   const info = db.prepare(
-    `INSERT INTO exams (subject,teacher,exam_date,start_time,duration_min,end_time,campus,room,
+    `INSERT INTO exams (user_id, subject,teacher,exam_date,start_time,duration_min,end_time,campus,room,
        inv_a,inv_b,a_is_teacher,my_role,department,arrive_min,priority,notes)
-     VALUES (@subject,@teacher,@exam_date,@start_time,@duration_min,@end_time,@campus,@room,
+     VALUES (@user_id, @subject,@teacher,@exam_date,@start_time,@duration_min,@end_time,@campus,@room,
        @inv_a,@inv_b,@a_is_teacher,@my_role,@department,@arrive_min,@priority,@notes)`
   ).run(x);
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(info.lastInsertRowid);
@@ -514,7 +810,8 @@ const EXAM_FIELDS = ['subject', 'teacher', 'exam_date', 'start_time', 'duration_
 
 // 更新考试（同步关联任务的标题/时间/优先级）
 app.put('/api/exams/:id', (req, res) => {
-  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  const uid = req.user.id;
+  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(req.params.id, uid);
   if (!ex) return res.status(404).json({ error: '考试不存在' });
   const errors = validateExam(req.body, true);
   if (errors.length) return res.status(400).json({ errors });
@@ -539,8 +836,8 @@ app.put('/api/exams/:id', (req, res) => {
        duration_min=@duration_min, end_time=@end_time, campus=@campus, room=@room, inv_a=@inv_a,
        inv_b=@inv_b, a_is_teacher=@a_is_teacher, my_role=@my_role, department=@department, arrive_min=@arrive_min,
        priority=@priority, notes=@notes, updated_at=datetime('now')
-     WHERE id=@id`
-  ).run({ ...m, id: ex.id });
+     WHERE id=@id AND user_id=@uid`
+  ).run({ ...m, id: ex.id, uid });
   const updated = db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id);
   db.transaction(() => syncExamTask(updated))();
   res.json(db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id));
@@ -548,45 +845,47 @@ app.put('/api/exams/:id', (req, res) => {
 
 // 删除考试（软删除；?task=1 默认一并把关联任务移入垃圾桶，task=0 保留任务）
 app.delete('/api/exams/:id', (req, res) => {
-  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  const uid = req.user.id;
+  const ex = db.prepare('SELECT * FROM exams WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(req.params.id, uid);
   if (!ex) return res.status(404).json({ error: '考试不存在' });
   const alsoTask = req.query.task !== '0';
   let taskTrashed = false;
   db.transaction(() => {
-    db.prepare(`UPDATE exams SET deleted_at = datetime('now') WHERE id = ?`).run(ex.id);
+    db.prepare(`UPDATE exams SET deleted_at = datetime('now') WHERE id = ? AND user_id = ?`).run(ex.id, uid);
     if (alsoTask && ex.task_id) {
       const info = db.prepare(
-        `UPDATE tasks SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`
-      ).run(ex.task_id);
+        `UPDATE tasks SET deleted_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL`
+      ).run(ex.task_id, uid);
       taskTrashed = !!info.changes;
     }
   })();
   res.json({ ok: true, taskTrashed, taskId: ex.task_id });
 });
 
-// 恢复考试（关联任务由前端按需单独恢复）
+// 恢复考试
 app.post('/api/exams/:id/restore', (req, res) => {
   const info = db.prepare(
-    `UPDATE exams SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND deleted_at IS NOT NULL`
-  ).run(req.params.id);
+    `UPDATE exams SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`
+  ).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '考试不在垃圾桶中' });
   res.json(db.prepare('SELECT * FROM exams WHERE id = ?').get(req.params.id));
 });
 
 // 彻底删除单条 / 清空考试垃圾桶
 app.delete('/api/exams-trash/:id', (req, res) => {
-  const info = db.prepare(`DELETE FROM exams WHERE id = ? AND deleted_at IS NOT NULL`).run(req.params.id);
+  const info = db.prepare(`DELETE FROM exams WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '考试不在垃圾桶中' });
   res.json({ ok: true });
 });
 app.delete('/api/exams-trash', (req, res) => {
-  const info = db.prepare(`DELETE FROM exams WHERE deleted_at IS NOT NULL`).run();
+  const info = db.prepare(`DELETE FROM exams WHERE user_id = ? AND deleted_at IS NOT NULL`).run(req.user.id);
   res.json({ ok: true, deleted: info.changes });
 });
 
-// ---------- 字典（校区 / 开课院系） ----------
+// ═══════════ 字典（校区 / 开课院系） ═══════════
 
 app.get('/api/options', (req, res) => {
+  const uid = req.user.id;
   const kind = req.query.kind;
   if (kind && !['campus', 'department'].includes(kind)) {
     return res.status(400).json({ error: 'kind 须为 campus/department' });
@@ -594,71 +893,64 @@ app.get('/api/options', (req, res) => {
   const sql = `
     SELECT o.kind, o.name, (
       SELECT COUNT(*) FROM exams e
-      WHERE e.deleted_at IS NULL
+      WHERE e.user_id = @uid AND e.deleted_at IS NULL
         AND ((o.kind = 'campus' AND e.campus = o.name) OR (o.kind = 'department' AND e.department = o.name))
     ) AS count
     FROM options o
-    ${kind ? 'WHERE o.kind = @kind' : ''}
+    WHERE o.user_id = @uid ${kind ? 'AND o.kind = @kind' : ''}
     ORDER BY o.kind, o.name`;
-  res.json(db.prepare(sql).all(kind ? { kind } : {}));
+  res.json(db.prepare(sql).all(kind ? { uid, kind } : { uid }));
 });
 
 app.post('/api/options', (req, res) => {
+  const uid = req.user.id;
   const b = req.body || {};
   const kind = b.kind;
   const name = String(b.name || '').trim();
   if (!['campus', 'department'].includes(kind)) return res.status(400).json({ error: 'kind 须为 campus/department' });
   if (!name || name.length > 50) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
-  if (db.prepare('SELECT 1 FROM options WHERE kind = ? AND name = ?').get(kind, name)) {
+  if (db.prepare('SELECT 1 FROM options WHERE user_id = ? AND kind = ? AND name = ?').get(uid, kind, name)) {
     return res.status(409).json({ error: '选项已存在' });
   }
-  db.prepare('INSERT INTO options (kind, name) VALUES (?, ?)').run(kind, name);
+  db.prepare('INSERT INTO options (user_id, kind, name) VALUES (?, ?, ?)').run(uid, kind, name);
   res.status(201).json({ ok: true, kind, name });
 });
 
 const OPTION_COL = { campus: 'campus', department: 'department' };
 
 app.put('/api/options/:kind/:name', (req, res) => {
+  const uid = req.user.id;
   const { kind } = req.params;
   const old = req.params.name;
   const name = String((req.body || {}).name || '').trim();
   if (!OPTION_COL[kind]) return res.status(400).json({ error: 'kind 须为 campus/department' });
   if (!name || name.length > 50) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
-  if (name !== old && db.prepare('SELECT 1 FROM options WHERE kind = ? AND name = ?').get(kind, name)) {
+  if (name !== old && db.prepare('SELECT 1 FROM options WHERE user_id = ? AND kind = ? AND name = ?').get(uid, kind, name)) {
     return res.status(409).json({ error: '目标选项已存在' });
   }
   const col = OPTION_COL[kind];
   const updated = db.transaction(() => {
-    db.prepare('DELETE FROM options WHERE kind = ? AND name = ?').run(kind, old);
-    db.prepare('INSERT OR IGNORE INTO options (kind, name) VALUES (?, ?)').run(kind, name);
-    return db.prepare(`UPDATE exams SET ${col} = ?, updated_at = datetime('now') WHERE ${col} = ?`).run(name, old).changes;
+    db.prepare('DELETE FROM options WHERE user_id = ? AND kind = ? AND name = ?').run(uid, kind, old);
+    db.prepare('INSERT OR IGNORE INTO options (user_id, kind, name) VALUES (?, ?, ?)').run(uid, kind, name);
+    return db.prepare(`UPDATE exams SET ${col} = ?, updated_at = datetime('now') WHERE user_id = ? AND ${col} = ?`).run(name, uid, old).changes;
   })();
   res.json({ ok: true, from: old, to: name, updated });
 });
 
 app.delete('/api/options/:kind/:name', (req, res) => {
+  const uid = req.user.id;
   const { kind } = req.params;
   const name = req.params.name;
   if (!OPTION_COL[kind]) return res.status(400).json({ error: 'kind 须为 campus/department' });
   const col = OPTION_COL[kind];
   const cleared = db.transaction(() => {
-    db.prepare('DELETE FROM options WHERE kind = ? AND name = ?').run(kind, name);
-    return db.prepare(`UPDATE exams SET ${col} = '', updated_at = datetime('now') WHERE ${col} = ?`).run(name).changes;
+    db.prepare('DELETE FROM options WHERE user_id = ? AND kind = ? AND name = ?').run(uid, kind, name);
+    return db.prepare(`UPDATE exams SET ${col} = '', updated_at = datetime('now') WHERE user_id = ? AND ${col} = ?`).run(uid, name).changes;
   })();
   res.json({ ok: true, cleared });
 });
 
 // ═══════════ 学期设置 ═══════════
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS semesters (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    name       TEXT NOT NULL,                 -- 由起始日自动推导
-    start_date TEXT NOT NULL UNIQUE,          -- 教学周第 1 周的周一
-    weeks      INTEGER NOT NULL DEFAULT 20,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-`);
 
 // 命名规则：起始日在下半年(7-12月) → Y-(Y+1)学年第一学期；上半年(1-6月) → (Y-1)-Y学年第二学期
 function semesterName(startDate) {
@@ -667,11 +959,11 @@ function semesterName(startDate) {
 }
 
 // 检查 [start, start+weeks*7-1] 是否与已有学期区间重叠
-function semesterOverlap(start, weeks, excludeId) {
+function semesterOverlap(start, weeks, excludeId, uid) {
   const DAY = 86400000;
   const s1 = Date.parse(start);
   const e1 = s1 + (weeks * 7 - 1) * DAY;
-  for (const s of db.prepare(`SELECT * FROM semesters`).all()) {
+  for (const s of db.prepare(`SELECT * FROM semesters WHERE user_id = ?`).all(uid)) {
     if (excludeId !== undefined && s.id === Number(excludeId)) continue;
     const s2 = Date.parse(s.start_date);
     const e2 = s2 + (s.weeks * 7 - 1) * DAY;
@@ -681,10 +973,11 @@ function semesterOverlap(start, weeks, excludeId) {
 }
 
 app.get('/api/semesters', (req, res) => {
-  res.json(db.prepare(`SELECT * FROM semesters ORDER BY start_date DESC`).all());
+  res.json(db.prepare(`SELECT * FROM semesters WHERE user_id = ? ORDER BY start_date DESC`).all(req.user.id));
 });
 
 app.post('/api/semesters', (req, res) => {
+  const uid = req.user.id;
   const b = req.body || {};
   if (!/^\d{4}-\d{2}-\d{2}$/.test(b.start_date || '')) {
     return res.status(400).json({ error: 'start_date 格式须为 YYYY-MM-DD' });
@@ -693,15 +986,16 @@ app.post('/api/semesters', (req, res) => {
   if (!Number.isInteger(weeks) || weeks < 1 || weeks > 40) {
     return res.status(400).json({ error: 'weeks 须为 1-40 整数' });
   }
-  const clash = semesterOverlap(b.start_date, weeks);
+  const clash = semesterOverlap(b.start_date, weeks, undefined, uid);
   if (clash) return res.status(409).json({ error: `与「${clash.name}」（${clash.start_date} 起）时间重叠` });
-  const info = db.prepare(`INSERT INTO semesters (name, start_date, weeks) VALUES (?, ?, ?)`)
-    .run(semesterName(b.start_date), b.start_date, weeks);
+  const info = db.prepare(`INSERT INTO semesters (user_id, name, start_date, weeks) VALUES (?, ?, ?, ?)`)
+    .run(uid, semesterName(b.start_date), b.start_date, weeks);
   res.status(201).json(db.prepare('SELECT * FROM semesters WHERE id = ?').get(info.lastInsertRowid));
 });
 
 app.put('/api/semesters/:id', (req, res) => {
-  const s = db.prepare('SELECT * FROM semesters WHERE id = ?').get(req.params.id);
+  const uid = req.user.id;
+  const s = db.prepare('SELECT * FROM semesters WHERE id = ? AND user_id = ?').get(req.params.id, uid);
   if (!s) return res.status(404).json({ error: '学期不存在' });
   const b = req.body || {};
   const start = b.start_date !== undefined ? b.start_date : s.start_date;
@@ -712,38 +1006,39 @@ app.put('/api/semesters/:id', (req, res) => {
   if (!Number.isInteger(weeks) || weeks < 1 || weeks > 40) {
     return res.status(400).json({ error: 'weeks 须为 1-40 整数' });
   }
-  const clash = semesterOverlap(start, weeks, s.id);
+  const clash = semesterOverlap(start, weeks, s.id, uid);
   if (clash) return res.status(409).json({ error: `与「${clash.name}」（${clash.start_date} 起）时间重叠` });
-  db.prepare('UPDATE semesters SET name = ?, start_date = ?, weeks = ? WHERE id = ?')
-    .run(semesterName(start), start, weeks, s.id);
+  db.prepare('UPDATE semesters SET name = ?, start_date = ?, weeks = ? WHERE id = ? AND user_id = ?')
+    .run(semesterName(start), start, weeks, s.id, uid);
   res.json(db.prepare('SELECT * FROM semesters WHERE id = ?').get(s.id));
 });
 
 app.delete('/api/semesters/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM semesters WHERE id = ?').run(req.params.id);
+  const info = db.prepare('DELETE FROM semesters WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '学期不存在' });
   res.json({ ok: true });
 });
 
-// ═══════════ 数据导入（全量恢复，覆盖当前数据） ═══════════
+// ═══════════ 数据导入（全量恢复，覆盖当前用户数据） ═══════════
 
-// 按表实际列插入：只用行里存在的列，缺失列走 DEFAULT；保留 id 以维持 exam.task_id 关联
-function importRows(table, rows) {
+// 按表实际列插入：强制 user_id 为当前用户，不保留 id（避免与其它用户数据主键冲突）
+function importRows(table, rows, uid) {
   if (!Array.isArray(rows) || !rows.length) return 0;
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name).filter((c) => c !== 'id');
   const cache = {};
   let n = 0;
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
-    const use = cols.filter((c) => r[c] !== undefined);
+    const obj = { ...r, user_id: uid };
+    const use = cols.filter((c) => obj[c] !== undefined);
     if (!use.length) continue;
     const key = use.join(',');
     if (!cache[key]) {
       cache[key] = db.prepare(`INSERT INTO ${table} (${use.join(',')}) VALUES (${use.map((c) => '@' + c).join(',')})`);
     }
-    const obj = {};
-    for (const c of use) obj[c] = r[c];
-    cache[key].run(obj);
+    const params = {};
+    for (const c of use) params[c] = obj[c];
+    cache[key].run(params);
     n++;
   }
   return n;
@@ -751,26 +1046,65 @@ function importRows(table, rows) {
 
 app.post('/api/import', (req, res) => {
   const b = req.body || {};
+  const uid = req.user.id;
   if (b.replace !== true) {
     return res.status(400).json({ error: '需显式指定 replace:true（导入会覆盖当前全部数据）' });
   }
   const counts = db.transaction(() => {
-    db.exec(`DELETE FROM tasks; DELETE FROM exams; DELETE FROM semesters; DELETE FROM tags; DELETE FROM options;
-             DELETE FROM sqlite_sequence WHERE name IN ('tasks','exams','semesters');`);
+    db.prepare(`DELETE FROM tasks WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM exams WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM semesters WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM tags WHERE user_id = ?`).run(uid);
+    db.prepare(`DELETE FROM options WHERE user_id = ?`).run(uid);
+
     // 标签：兼容导出格式 [{tag,count}] 与原始行 [{name}]
-    const tagIns = db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`);
+    const tagIns = db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`);
     let tn = 0;
     for (const t of (Array.isArray(b.tags) ? b.tags : [])) {
       const name = t && (t.name || t.tag);
-      if (name) { tagIns.run(String(name)); tn++; }
+      if (name) { tagIns.run(uid, String(name)); tn++; }
     }
-    return {
-      tags: tn,
-      options: importRows('options', b.options),
-      semesters: importRows('semesters', b.semesters),
-      tasks: importRows('tasks', [...(b.tasks || []), ...(b.trash || [])]),
-      exams: importRows('exams', [...(b.exams || []), ...(b.examTrash || [])]),
-    };
+
+    const options = importRows('options', b.options, uid);
+    const semesters = importRows('semesters', b.semesters, uid);
+
+    // 任务：不保留 id（重新分配），记录 old->new 映射，供考试 task_id 重映射
+    const taskCols = db.prepare(`PRAGMA table_info(tasks)`).all().map((c) => c.name).filter((c) => c !== 'id');
+    const taskCache = {};
+    const idMap = {};
+    let taskN = 0;
+    for (const r of [...(b.tasks || []), ...(b.trash || [])]) {
+      if (!r || typeof r !== 'object') continue;
+      const obj = { ...r, user_id: uid };
+      const use = taskCols.filter((c) => obj[c] !== undefined);
+      if (!use.length) continue;
+      const key = use.join(',');
+      if (!taskCache[key]) taskCache[key] = db.prepare(`INSERT INTO tasks (${use.join(',')}) VALUES (${use.map((c) => '@' + c).join(',')})`);
+      const params = {};
+      for (const c of use) params[c] = obj[c];
+      const info = taskCache[key].run(params);
+      if (r.id != null) idMap[r.id] = info.lastInsertRowid;
+      taskN++;
+    }
+
+    // 考试：不保留 id，task_id 重映射到新任务 id
+    const examCols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name).filter((c) => c !== 'id');
+    const examCache = {};
+    let examN = 0;
+    for (const r of [...(b.exams || []), ...(b.examTrash || [])]) {
+      if (!r || typeof r !== 'object') continue;
+      const obj = { ...r, user_id: uid, task_id: (r.task_id != null && idMap[r.task_id]) ? idMap[r.task_id] : null };
+      const use = examCols.filter((c) => obj[c] !== undefined);
+      if (!use.length) continue;
+      const key = use.join(',');
+      if (!examCache[key]) examCache[key] = db.prepare(`INSERT INTO exams (${use.join(',')}) VALUES (${use.map((c) => '@' + c).join(',')})`);
+      const params = {};
+      for (const c of use) params[c] = obj[c];
+      examCache[key].run(params);
+      examN++;
+    }
+
+    return { tags: tn, options, semesters, tasks: taskN, exams: examN };
   })();
   res.json({ ok: true, imported: counts });
 });

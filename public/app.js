@@ -25,6 +25,8 @@ let refreshSeq = 0;    // 刷新序号：丢弃过期的并发响应
 let latestExams = [];  // 考试安排缓存
 let examByTask = {};   // task_id -> exam（任务行/日历里补充监考信息）
 let latestSemesters = [];  // 学期缓存（start_date DESC）
+let currentUser = null;    // 当前登录用户
+let booted = false;        // 应用是否已完成首次启动
 
 function diffDays(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
 
@@ -83,6 +85,10 @@ async function api(url, options = {}) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+  if (res.status === 401 && !/\/api\/auth\/(login|register|me|logout)/.test(url)) {
+    showAuthScreen();
+    throw new Error('登录已过期');
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error((data.errors || [data.error || res.statusText]).join('; '));
@@ -2085,9 +2091,176 @@ $('#set-reset').addEventListener('click', () => {
 
 // ---------- 启动 ----------
 
+// ---------- 登录态与门禁 ----------
+
+function showAuthScreen() {
+  currentUser = null;
+  $('#auth-screen').hidden = false;
+  $('#login-form').hidden = false;
+  $('#register-form').hidden = true;
+  $('#login-error').hidden = true;
+  $('#reg-error').hidden = true;
+  $('#login-password').value = '';
+  $('#reg-password').value = '';
+  $('#reg-invite').value = '';
+}
+function hideAuthScreen() { $('#auth-screen').hidden = true; }
+function showAuthError(form, msg) {
+  const el = $(`#${form}-error`);
+  el.textContent = msg;
+  el.hidden = false;
+}
+async function checkAuth() {
+  const res = await fetch('/api/auth/me', { headers: { 'Content-Type': 'application/json' } });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = $('#login-username').value.trim();
+  const password = $('#login-password').value;
+  if (!username || !password) { showAuthError('login', '请输入用户名和密码'); return; }
+  try {
+    const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+    currentUser = r.user;
+    bootApp();
+  } catch (err) { showAuthError('login', err.message); }
+});
+
+$('#register-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = $('#reg-username').value.trim();
+  const password = $('#reg-password').value;
+  const invite = $('#reg-invite').value.trim();
+  if (!username || !password) { showAuthError('reg', '请输入用户名和密码'); return; }
+  if (!invite) { showAuthError('reg', '请输入邀请码'); return; }
+  try {
+    await api('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password, invite }) });
+    const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+    currentUser = r.user;
+    bootApp();
+  } catch (err) { showAuthError('reg', err.message); }
+});
+
+$('#goto-register').addEventListener('click', () => {
+  $('#login-form').hidden = true;
+  $('#register-form').hidden = false;
+  $('#login-error').hidden = true;
+  setTimeout(() => $('#reg-username').focus(), 40);
+});
+$('#goto-login').addEventListener('click', () => {
+  $('#register-form').hidden = true;
+  $('#login-form').hidden = false;
+  $('#reg-error').hidden = true;
+  setTimeout(() => $('#login-username').focus(), 40);
+});
+
+$('#set-logout').addEventListener('click', async () => {
+  try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
+  showAuthScreen();
+});
+
+$('#set-delete-account').addEventListener('click', async () => {
+  if (!confirm('注销账号将永久删除你的账号和全部数据，且不可恢复。确定注销？')) return;
+  try {
+    await api('/api/auth/me', { method: 'DELETE' });
+    showAuthScreen();
+  } catch (err) { alert(err.message); }
+});
+
+$('#set-clear-data').addEventListener('click', async () => {
+  if (!confirm('将删除当前账号的全部任务、考试、学期、标签与字典数据（账号保留）。确定？')) return;
+  if (!confirm('此操作不可恢复，再次确认清空全部数据？')) return;
+  try {
+    await api('/api/me/data', { method: 'DELETE' });
+    showToast('已清空全部数据');
+    await refresh();
+  } catch (err) { alert(err.message); }
+});
+
+// 管理员：账号管理与邀请码
+function closeAdminPanel() {
+  $('#admin-card').hidden = true;
+  $('#admin-scrim').hidden = true;
+}
+async function openAdminPanel() {
+  $('#admin-card').hidden = false;
+  $('#admin-scrim').hidden = false;
+  await loadAdminPanel();
+}
+async function loadAdminPanel() {
+  try {
+    const invite = await api('/api/admin/invite');
+    $('#admin-invite-input').value = invite.invite || '';
+    const users = await api('/api/admin/users');
+    $('#admin-user-rows').innerHTML = users.map((u) => `
+      <li class="tag-row" data-id="${u.id}" data-name="${escapeHtml(u.username)}">
+        <span class="tag-name">${escapeHtml(u.username)}${u.role === 'admin' ? ' <b class="sem-cur">管理员</b>' : ''}</span>
+        <span class="tag-count tabular">${escapeHtml(u.created_at || '')}</span>
+        <span class="tag-row-actions">
+          <button type="button" class="txt-btn admin-pwd">改密</button>
+          ${u.id !== currentUser.id ? '<button type="button" class="txt-btn admin-del">删除</button>' : ''}
+        </span>
+      </li>`).join('');
+  } catch (err) { alert(err.message); }
+}
+$('#set-admin-panel').addEventListener('click', () => { closeSettings(); openAdminPanel(); });
+$('#admin-card-close').addEventListener('click', closeAdminPanel);
+$('#admin-scrim').addEventListener('click', closeAdminPanel);
+$('#admin-invite-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const invite = $('#admin-invite-input').value.trim();
+  if (!invite) { alert('邀请码不能为空'); return; }
+  try {
+    await api('/api/admin/invite', { method: 'PUT', body: JSON.stringify({ invite }) });
+    showToast('邀请码已更新');
+  } catch (err) { alert(err.message); }
+});
+$('#admin-user-rows').addEventListener('click', async (e) => {
+  const row = e.target.closest('.tag-row');
+  if (!row) return;
+  const id = Number(row.dataset.id);
+  const name = row.dataset.name || row.querySelector('.tag-name').textContent;
+  try {
+    if (e.target.closest('.admin-del')) {
+      if (!confirm(`删除账号「${name}」？其全部数据将一并删除，不可恢复。`)) return;
+      await api(`/api/admin/users/${id}`, { method: 'DELETE' });
+      await loadAdminPanel();
+    } else if (e.target.closest('.admin-pwd')) {
+      const np = prompt(`为「${name}」设置新密码（6-100 位）：`);
+      if (np == null) return;
+      if (np.length < 6 || np.length > 100) { alert('密码需 6-100 位'); return; }
+      await api(`/api/admin/users/${id}/password`, { method: 'PUT', body: JSON.stringify({ password: np }) });
+      showToast('密码已更新');
+    }
+  } catch (err) { alert(err.message); }
+});
+
+// ---------- 启动 ----------
+
 function init() {
   loadPrefs();
   loadSettings();
+  checkAuth().then((user) => {
+    if (!user) { showAuthScreen(); return; }
+    currentUser = user;
+    bootApp();
+  }).catch(() => showAuthScreen());
+}
+
+function updateAccountUI() {
+  $('#set-account-name').textContent = currentUser.role === 'admin'
+    ? `${currentUser.username} · 管理员` : currentUser.username;
+  $('#set-admin-panel').hidden = currentUser.role !== 'admin';
+  $('#set-delete-account').hidden = currentUser.role === 'admin';
+}
+
+function bootApp() {
+  hideAuthScreen();
+  updateAccountUI();
+  if (booted) { refresh().catch(() => {}); return; }
+  booted = true;
   // 设置里的启动默认优先于「记住上次」
   if (settings.startView) state.view = settings.startView;
   if (settings.startLayout) state.layout = settings.startLayout;

@@ -489,10 +489,66 @@
     </section>
 
     <section class="set-sec">
+      <div class="set-sec-title">ACCOUNT <i>/ 账号</i></div>
+      <div class="set-row"><span class="set-label">当前账号</span><span class="set-ctl" id="set-account-name">—</span></div>
+      <div class="set-links">
+        <button type="button" class="btn-line" id="set-admin-panel" hidden>账号管理</button>
+        <button type="button" class="btn-line" id="set-logout">登出</button>
+        <button type="button" class="btn-line danger" id="set-clear-data">清空数据</button>
+        <button type="button" class="btn-line danger" id="set-delete-account">注销账号</button>
+      </div>
+    </section>
+
+    <section class="set-sec">
       <div class="set-sec-title">ABOUT <i>/ 关于</i></div>
-      <p class="set-about">数据存于本机 <code>data/tasks.db</code> · 单用户无登录 · v1.0.0<br>偏好设置仅保存在此浏览器（localStorage）。</p>
+      <p class="set-about">数据存于本机 <code>data/tasks.db</code> · 支持登录/注册 · v1.0.0<br>偏好设置仅保存在此浏览器（localStorage）。</p>
       <button type="button" class="btn-line danger" id="set-reset">重置所有偏好</button>
     </section>
+  </div>
+</div>
+
+<!-- ═══════════ 管理员：账号管理与邀请码 ═══════════ -->
+<div class="tag-scrim" id="admin-scrim" hidden></div>
+<div class="tag-card" id="admin-card" hidden role="dialog" aria-modal="true" aria-label="账号管理">
+  <div class="tag-card-head">
+    <strong>ACCOUNTS <i>/ 账号管理</i></strong>
+    <button class="icon-btn" id="admin-card-close" type="button" aria-label="关闭">✕</button>
+  </div>
+  <div class="set-sec">
+    <div class="set-sec-title">INVITE <i>/ 邀请码</i></div>
+    <form id="admin-invite-form" class="tag-add" autocomplete="off">
+      <input type="text" id="admin-invite-input" maxlength="50" placeholder="邀请码，注册时使用">
+      <button type="submit" class="btn-solid sm">保存</button>
+    </form>
+  </div>
+  <div class="set-sec">
+    <div class="set-sec-title">USERS <i>/ 账号列表</i></div>
+    <ul id="admin-user-rows" class="tag-rows"></ul>
+  </div>
+</div>
+
+<!-- ═══════════ 登录 / 注册门禁 ═══════════ -->
+<div id="auth-screen" class="auth-screen" hidden>
+  <div class="auth-card">
+    <div class="auth-brand">
+      <span class="brand-square">T/L</span>
+      <b>TASKLIST · 个人任务清单</b>
+    </div>
+    <form id="login-form" class="auth-form" autocomplete="off">
+      <input type="text" id="login-username" placeholder="用户名" autocomplete="username">
+      <input type="password" id="login-password" placeholder="密码" autocomplete="current-password">
+      <button type="submit" class="btn-solid">登录 LOGIN</button>
+      <div class="auth-error" id="login-error" hidden></div>
+      <button type="button" class="txt-btn" id="goto-register">没有账号？注册</button>
+    </form>
+    <form id="register-form" class="auth-form" autocomplete="off" hidden>
+      <input type="text" id="reg-username" placeholder="用户名" autocomplete="username">
+      <input type="password" id="reg-password" placeholder="密码（至少 6 位）" autocomplete="new-password">
+      <input type="text" id="reg-invite" placeholder="邀请码">
+      <button type="submit" class="btn-solid">注册 REGISTER</button>
+      <div class="auth-error" id="reg-error" hidden></div>
+      <button type="button" class="txt-btn" id="goto-login">返回登录</button>
+    </form>
   </div>
 </div>
 

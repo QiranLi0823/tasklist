@@ -950,7 +950,8 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   padding: 10px 18px;
   transition: border-color 100ms ease, color 100ms ease;
 }
-.btn-line.danger:hover { border-color: var(--signal); color: var(--signal); }
+.btn-line:hover { border-color: var(--signal); color: var(--signal); }
+#set-clear-data:hover { background: #B23A2E; border-color: #B23A2E; color: #FFFFFF; }
 
 /* ═══════════ 考试安排 ═══════════ */
 
@@ -1113,6 +1114,27 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   from { opacity: 0; transform: translate(-50%, 8px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
+
+/* ═══════════ 登录 / 注册门禁 ═══════════ */
+.auth-screen {
+  position: fixed; inset: 0;
+  background: var(--paper);
+  z-index: 1000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.auth-card {
+  width: min(360px, 100%);
+  border: 2px solid var(--heavy);
+  padding: 32px 28px;
+  box-shadow: 8px 8px 0 var(--rule);
+}
+.auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
+.auth-brand b { font-size: 15px; font-weight: 800; letter-spacing: .08em; }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-form .btn-solid { width: 100%; }
+.auth-form .txt-btn { align-self: center; }
+.auth-error { color: var(--signal); font-size: 12px; }
 
 /* ═══════════ 响应式：窄屏降级 ═══════════ */
 
