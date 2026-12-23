@@ -373,12 +373,17 @@ function metaHtml(t) {
 }
 
 function rowHtml(t) {
-  const draggable = (state.sort === 'manual' && state.layout === 'list') ? ' draggable="true"' : '';
+  const manual = state.sort === 'manual' && state.layout === 'list';
+  const draggable = manual ? ' draggable="true"' : '';
+  const move = manual
+    ? `<span class="row-move"><button type="button" class="mv-up" aria-label="上移" tabindex="-1">↑</button><button type="button" class="mv-down" aria-label="下移" tabindex="-1">↓</button></span>`
+    : '';
   return `
     <li class="row ${t.done ? 'done' : ''}" data-id="${t.id}" tabindex="0"${draggable}>
       <button class="check" type="button" role="checkbox" aria-checked="${t.done ? 'true' : 'false'}" aria-label="标记完成" tabindex="-1">${t.done ? '✓' : ''}</button>
       <span class="row-title">${escapeHtml(t.title)}</span>
       <span class="row-meta">${metaHtml(t)}</span>
+      ${move}
     </li>`;
 }
 
@@ -500,7 +505,24 @@ async function handleListClick(e) {
     } catch (err) { alert(err.message); refresh(); }
     return;
   }
+  const mv = e.target.closest('.mv-up, .mv-down');
+  if (mv) { moveTask(row, mv.classList.contains('mv-up') ? -1 : 1); return; }
   openInspector(id);
+}
+
+// 触摸友好的手动排序：上移/下移一位（拖拽在触摸设备无效时的替代）
+async function moveTask(row, dir) {
+  if (!canManualReorder()) { showToast('手动排序请在「全部」视图、且无标签/搜索/日期筛选时使用'); return; }
+  const rows = [...document.querySelectorAll('#task-list .row')];
+  const i = rows.indexOf(row);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= rows.length) return;
+  const ids = rows.map((r) => r.dataset.id);
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try {
+    await api('/api/tasks/reorder', { method: 'POST', body: JSON.stringify({ ids }) });
+    await refresh();
+  } catch (err) { alert(err.message); refresh(); }
 }
 
 $('#task-list').addEventListener('click', handleListClick);
