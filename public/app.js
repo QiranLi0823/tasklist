@@ -23,6 +23,7 @@ const WD_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', 
 const taskById = {};   // 撤销 / 抽屉用的本地缓存
 let refreshSeq = 0;    // 刷新序号：丢弃过期的并发响应
 let latestExams = [];  // 考试安排缓存
+let examByTask = {};   // task_id -> exam（任务行/日历里补充监考信息）
 let latestSemesters = [];  // 学期缓存（start_date DESC）
 
 function diffDays(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
@@ -112,6 +113,8 @@ async function refresh() {
   ]);
   if (seq !== refreshSeq) return;   // 已有更新的刷新在途/完成，丢弃过期响应，避免旧数据覆盖新状态
   latestExams = exams;
+  examByTask = {};
+  for (const x of exams) if (x.task_id) examByTask[x.task_id] = x;
   latestSemesters = semesters;
   const tasks = tasksOpt || (isTrash ? trashTasks : []);
   for (const k in taskById) delete taskById[k];   // 重建缓存，清除已彻底删除的任务
@@ -354,6 +357,14 @@ function metaHtml(t) {
   const today = todayStr();
   const parts = [`<b class="m-p p${t.priority}">P${t.priority}</b>`];
   if (t.tag) parts.push(`<span class="m-tag">#${escapeHtml(t.tag)}</span>`);
+  const ex = examByTask[t.id];
+  if (ex) {
+    const bits = [];
+    const place = [ex.campus, ex.room].filter(Boolean).join(' · ');
+    if (place) bits.push(place);
+    bits.push(`${ex.start_time}–${ex.end_time}`);
+    parts.push(`<span class="m-exam tabular">${escapeHtml(bits.join(' · '))}</span>`);
+  }
   if (t.due_date) {
     const [, m, d] = t.due_date.split('-');
     let cls = 'm-due', label = `DUE ${m}/${d}`;
@@ -1422,16 +1433,29 @@ $('#exam-card').addEventListener('click', (e) => {
   openOptManager(btn.dataset.kind);
 });
 
-async function openOptManager(kind) {
+function applyOptKind(kind) {
   optKind = kind;
   $('#opt-card-title').innerHTML = kind === 'campus'
     ? 'CAMPUS <i>/ 校区管理</i>'
     : 'DEPT <i>/ 开课院系管理</i>';
+  document.querySelectorAll('#opt-kind .txt-btn')
+    .forEach((b) => b.classList.toggle('active', b.dataset.kind === kind));
+}
+
+async function openOptManager(kind) {
+  applyOptKind(kind);
   $('#opt-new-input').value = '';
   $('#opt-card').hidden = false;
   $('#opt-scrim').hidden = false;
   await loadOptManager();
 }
+
+$('#opt-kind').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-kind]');
+  if (!btn || btn.dataset.kind === optKind) return;
+  applyOptKind(btn.dataset.kind);
+  try { await loadOptManager(); } catch (err) { alert(err.message); }
+});
 
 function closeOptManager() {
   $('#opt-card').hidden = true;
@@ -1642,6 +1666,17 @@ function dateStr(y, m, d) {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 }
 
+// 日历里的任务 chip：监考任务额外显示 校区 · 教室 与考试时间
+function examChipHtml(t, ex) {
+  if (!ex) return `<span class="cal-task p${t.priority} ${t.done ? 'done' : ''}">${escapeHtml(t.title)}</span>`;
+  const place = [ex.campus, ex.room].filter(Boolean).join(' · ');
+  return `<span class="cal-task cal-exam p${t.priority} ${t.done ? 'done' : ''}">
+    <span class="cal-exam-title">${escapeHtml(t.title)}</span>
+    ${place ? `<span class="cal-exam-sub">${escapeHtml(place)}</span>` : ''}
+    <span class="cal-exam-sub">${escapeHtml(ex.start_time)}–${escapeHtml(ex.end_time)}</span>
+  </span>`;
+}
+
 // 周视图：跨日任务甘特覆盖层（悬浮在 7 列日格上，柱条跨开始~结束列）
 function renderCalGantt(tasks) {
   const el = $('#cal-gantt');
@@ -1721,8 +1756,7 @@ async function renderCalendar(preloaded) {
   for (const d of cells) {
     const ds = dateStr(d.getFullYear(), d.getMonth(), d.getDate());
     const dayTasks = (byDate[ds] || []).sort((a, b) => a.priority - b.priority || a.done - b.done);
-    const chips = dayTasks.slice(0, MAX_CHIPS).map((t) =>
-      `<span class="cal-task p${t.priority} ${t.done ? 'done' : ''}">${escapeHtml(t.title)}</span>`).join('');
+    const chips = dayTasks.slice(0, MAX_CHIPS).map((t) => examChipHtml(t, examByTask[t.id])).join('');
     const more = dayTasks.length > MAX_CHIPS
       ? `<span class="cal-more">+${dayTasks.length - MAX_CHIPS}</span>` : '';
     const otherMonth = !isWeek && d.getMonth() !== state.calMonth;

@@ -633,6 +633,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .m-p.p1 { color: var(--signal); }
 .m-due.overdue { color: var(--signal); font-weight: 800; }
 .m-note { color: var(--faint); font-size: 12px; }
+.m-exam { color: var(--gray); white-space: nowrap; }
 
 /* 勾选动画：删除线划出 + 透明度降至 45% */
 .row-title { position: relative; }
@@ -710,6 +711,10 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .cal-mode { display: flex; border: 1px solid var(--rule); }
 .cal-mode .txt-btn { padding: 5px 12px; }
 .cal-mode .txt-btn.active { background: var(--ink); color: var(--paper); }
+
+.opt-kind { display: flex; border: 1px solid var(--rule); margin-bottom: 14px; }
+.opt-kind .txt-btn { padding: 6px 14px; }
+.opt-kind .txt-btn.active { background: var(--ink); color: var(--paper); }
 
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
 .cal-weekdays { margin-bottom: 2px; }
@@ -808,6 +813,13 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .cal-task.p1 { border-left-color: var(--signal); }
 .cal-task.p2 { border-left-color: var(--ink); }
 .cal-task.done { color: var(--faint); text-decoration: line-through; }
+.cal-task.cal-exam {
+  display: flex; flex-direction: column; gap: 2px;
+  white-space: normal; line-height: 1.35;
+  padding: 3px 6px;
+}
+.cal-exam-title { font-weight: 700; }
+.cal-exam-sub { font-size: 9.5px; color: var(--gray); }
 .cal-more { font-size: 10px; color: var(--faint); padding-left: 4px; letter-spacing: .06em; }
 
 /* ── 当天卡片（居中弹窗） ── */
