@@ -7,13 +7,15 @@
 :root {
   --paper: #FFFFFF;
   --ink: #0A0A0A;
-  --gray: #6E6E6E;
-  --faint: #9B9B9B;
+  --gray: #555555;
+  --faint: #767676;
   --rule: #E5E5E5;          /* 细灰分割线 */
   --heavy: #111111;         /* 粗分隔线 */
   --wash: #FAFAFA;          /* 悬停纸面 */
   --signal: #002FA7;        /* 国际克莱因蓝：逾期 / P1 / 激活 */
   --signal-tint: #EAEFFA;
+  --danger: #B23A2E;        /* 砖红：删除/危险操作 */
+  --danger-tint: #F7ECEA;
   --font: Inter, "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
@@ -675,7 +677,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .trash-actions { margin-left: 8px; display: flex; gap: 6px; flex-shrink: 0; }
 .trash-actions .txt-btn { font-size: 10px; padding: 4px 8px; white-space: nowrap; }
 .tr-restore:hover { color: var(--signal); border-color: var(--signal); }
-.danger-text:hover { color: var(--signal); border-color: var(--signal); }
+.danger-text:hover { color: var(--danger); border-color: var(--danger); }
 
 .empty {
   text-align: center;
@@ -943,6 +945,8 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   transition: background-color 120ms ease;
 }
 .btn-solid:hover { background: var(--signal); border-color: var(--signal); }
+.btn-solid.danger { background: var(--danger); border-color: var(--danger); color: #FFFFFF; }
+.btn-solid.danger:hover { background: #9A2F26; border-color: #9A2F26; }
 .btn-line {
   background: var(--paper); border: 1px solid var(--rule);
   color: var(--gray);
@@ -951,7 +955,9 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   transition: border-color 100ms ease, color 100ms ease;
 }
 .btn-line:hover { border-color: var(--signal); color: var(--signal); }
-#set-clear-data:hover { background: #B23A2E; border-color: #B23A2E; color: #FFFFFF; }
+.btn-line.danger { color: var(--danger); }
+.btn-line.danger:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-tint); }
+#set-clear-data:hover { background: var(--danger); border-color: var(--danger); color: #FFFFFF; }
 
 /* ═══════════ 考试安排 ═══════════ */
 
@@ -1134,7 +1140,51 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .auth-form { display: flex; flex-direction: column; gap: 12px; }
 .auth-form .btn-solid { width: 100%; }
 .auth-form .txt-btn { align-self: center; }
-.auth-error { color: var(--signal); font-size: 12px; }
+.auth-error { color: var(--danger); font-size: 12px; }
+.confirm-text { font-size: 13px; line-height: 1.7; margin: 14px 0 18px; white-space: pre-wrap; }
+.confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+#confirm-scrim, #pwd-scrim { z-index: 390; }
+#confirm-card, #pwd-card { z-index: 400; }
+
+/* ═══════════ 可读性：加大过小字号（对比度见 :root 的 --gray/--faint） ═══════════ */
+.txt-btn { font-size: 12px; }
+.row-meta { font-size: 11.5px; }
+.tag-chip { font-size: 12px; }
+.tag-count { font-size: 12px; }
+.tag-card-hint { font-size: 11px; }
+.side-title { font-size: 11px; }
+.side-none { font-size: 12px; }
+.nav-no { font-size: 11px; }
+.nav-en { font-size: 13px; }
+.nav-zh { font-size: 12px; }
+.nav-count { font-size: 11px; }
+.mast-issue { font-size: 11.5px; }
+.mast-sub { font-size: 12.5px; }
+.prog-text { font-size: 11.5px; }
+.search-kicker { font-size: 11px; }
+.search-count { font-size: 12px; }
+.hotkey-lines { font-size: 11px; }
+.sec-no { font-size: 11px; }
+.sec-zh { font-size: 12px; }
+.sec-count { font-size: 12px; }
+.cal-weekdays span { font-size: 10.5px; }
+.cal-cell .day-num { font-size: 12px; }
+.cal-task { font-size: 11.5px; }
+.cal-exam-sub { font-size: 10.5px; }
+.cal-more { font-size: 11px; }
+.cal-hint { font-size: 12px; }
+.gantt-head { font-size: 11px; }
+.gantt-bar { font-size: 12.5px; }
+.fld-label { font-size: 11px; }
+.insp-kicker { font-size: 12px; }
+.ex-semester { font-size: 12px; }
+.ex-task-link { font-size: 12px; }
+.ex-week-hint { font-size: 11px; }
+.sem-preview { font-size: 12px; }
+.set-sec-title { font-size: 12px; }
+.set-links .btn-line { font-size: 12px; }
+.set-about { font-size: 12px; }
+.tl-task { font-size: 12px; }
 
 /* ═══════════ 响应式：窄屏降级 ═══════════ */
 

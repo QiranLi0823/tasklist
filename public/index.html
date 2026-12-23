@@ -493,6 +493,7 @@
       <div class="set-row"><span class="set-label">当前账号</span><span class="set-ctl" id="set-account-name">—</span></div>
       <div class="set-links">
         <button type="button" class="btn-line" id="set-admin-panel" hidden>账号管理</button>
+        <button type="button" class="btn-line" id="set-pwd">修改密码</button>
         <button type="button" class="btn-line" id="set-logout">登出</button>
         <button type="button" class="btn-line danger" id="set-clear-data">清空数据</button>
         <button type="button" class="btn-line danger" id="set-delete-account">注销账号</button>
@@ -550,6 +551,33 @@
       <button type="button" class="txt-btn" id="goto-login">返回登录</button>
     </form>
   </div>
+</div>
+
+<!-- ═══════════ 通用确认卡片 ═══════════ -->
+<div class="tag-scrim" id="confirm-scrim" hidden></div>
+<div class="tag-card narrow" id="confirm-card" hidden role="dialog" aria-modal="true" aria-label="确认">
+  <div class="tag-card-head"><strong id="confirm-title">CONFIRM <i>/ 确认</i></strong></div>
+  <p class="confirm-text" id="confirm-text"></p>
+  <div class="confirm-actions">
+    <button type="button" class="btn-line" id="confirm-cancel">取消</button>
+    <button type="button" class="btn-solid danger" id="confirm-ok">确认</button>
+  </div>
+</div>
+
+<!-- ═══════════ 修改密码卡片 ═══════════ -->
+<div class="tag-scrim" id="pwd-scrim" hidden></div>
+<div class="tag-card narrow" id="pwd-card" hidden role="dialog" aria-modal="true" aria-label="修改密码">
+  <div class="tag-card-head"><strong id="pwd-title">PASSWORD <i>/ 修改密码</i></strong></div>
+  <form id="pwd-form" class="auth-form" autocomplete="off">
+    <input type="password" id="pwd-old" placeholder="当前密码" autocomplete="current-password">
+    <input type="password" id="pwd-input" placeholder="新密码（6-100 位）" autocomplete="new-password">
+    <input type="password" id="pwd-input2" placeholder="再次输入新密码">
+    <div class="auth-error" id="pwd-error" hidden></div>
+    <div class="confirm-actions">
+      <button type="button" class="btn-line" id="pwd-cancel">取消</button>
+      <button type="submit" class="btn-solid">保存</button>
+    </div>
+  </form>
 </div>
 
 <!-- 撤销提示条 -->

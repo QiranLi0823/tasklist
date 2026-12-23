@@ -51,15 +51,11 @@ function verifyPassword(password, salt, hash) {
 function ensureAdmin() {
   if (db.prepare(`SELECT 1 FROM users WHERE role = 'admin' LIMIT 1`).get()) return;
   const username = (process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
-  const password = process.env.ADMIN_PASSWORD || crypto.randomBytes(6).toString('base64url');
+  const password = process.env.ADMIN_PASSWORD || '123456';
   const salt = newSalt();
   db.prepare(`INSERT INTO users (username, password_hash, salt, role) VALUES (?, ?, ?, 'admin')`)
     .run(username, hashPassword(password, salt), salt);
-  if (process.env.ADMIN_PASSWORD) {
-    console.log(`[admin] 管理员账号已创建：${username}（密码来自 ADMIN_PASSWORD）`);
-  } else {
-    console.log(`[admin] 管理员账号已创建，请尽快登录：\n  用户名：${username}\n  初始密码：${password}`);
-  }
+  console.log(`[admin] 管理员账号已创建：用户名 ${username}，初始密码 ${password}（登录后请到「设置」修改密码）`);
 }
 ensureAdmin();
 const adminId = db.prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`).get().id;
@@ -354,6 +350,20 @@ app.delete('/api/me/data', (req, res) => {
     options: db.prepare(`DELETE FROM options WHERE user_id = ?`).run(uid).changes,
   }))();
   res.json({ ok: true, deleted: info });
+});
+
+// 修改自己的密码（需当前密码）
+app.put('/api/auth/password', (req, res) => {
+  const b = req.body || {};
+  const oldPassword = String(b.old_password || '');
+  const password = String(b.password || '');
+  if (!verifyPassword(oldPassword, req.user.salt, req.user.password_hash)) {
+    return res.status(400).json({ error: '当前密码错误' });
+  }
+  if (password.length < 6 || password.length > 100) return res.status(400).json({ error: '密码需 6-100 位' });
+  const salt = newSalt();
+  db.prepare(`UPDATE users SET password_hash = ?, salt = ? WHERE id = ?`).run(hashPassword(password, salt), salt, req.user.id);
+  res.json({ ok: true });
 });
 
 // ═══════════ 管理员接口 ═══════════

@@ -291,7 +291,7 @@ $('#tag-rows').addEventListener('click', async (e) => {
       await refresh();
     } else if (e.target.closest('.tag-del')) {
       const affected = await api(`/api/tasks?tag=${encodeURIComponent(tag)}`);
-      if (affected.length && !confirm(`删除标签「${tag}」？${affected.length} 条任务的标签将被清空（可撤销）`)) return;
+      if (affected.length && !(await confirmCard('删除标签', `删除标签「${tag}」？${affected.length} 条任务的标签将被清空（可撤销）`))) return;
       await api(`/api/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' });
       if (state.tag === tag) state.tag = null;
       showToast(`已删除标签「${tag}」`, async () => {
@@ -485,7 +485,7 @@ async function handleListClick(e) {
     try {
       if (e.target.closest('#empty-trash')) {
         const n = document.querySelectorAll('#task-list .trash-row').length;
-        if (!confirm(`清空垃圾桶？${n} 条任务将被彻底删除，不可恢复`)) return;
+        if (!(await confirmCard('清空垃圾桶', `清空垃圾桶？${n} 条任务将被彻底删除，不可恢复`))) return;
         await api('/api/trash', { method: 'DELETE' });
         await refresh();
         return;
@@ -499,7 +499,7 @@ async function handleListClick(e) {
         await refresh();
       } else if (e.target.closest('.tr-del')) {
         const t = taskById[id];
-        if (!confirm(`彻底删除「${t ? t.title : '任务'}」？此操作不可恢复`)) return;
+        if (!(await confirmCard('彻底删除', `彻底删除「${t ? t.title : '任务'}」？此操作不可恢复`))) return;
         await api(`/api/trash/${id}`, { method: 'DELETE' });
         await refresh();
       }
@@ -549,7 +549,7 @@ $('#day-tasks').addEventListener('click', handleListClick);
 async function clearDone() {
   const doneTasks = await api('/api/tasks?status=done');
   if (!doneTasks.length) return;
-  if (!confirm(`将 ${doneTasks.length} 条已完成任务移入垃圾桶？`)) return;
+  if (!(await confirmCard('清理已完成', `将 ${doneTasks.length} 条已完成任务移入垃圾桶？`))) return;
   await api('/api/tasks-done', { method: 'DELETE' });
   showToast(`已将 ${doneTasks.length} 条已完成任务移入垃圾桶`, async () => {
     for (const t of doneTasks) await api(`/api/tasks/${t.id}/restore`, { method: 'POST' });
@@ -688,13 +688,16 @@ $('#search-clear').addEventListener('click', () => {
 
 // 是否有任意弹窗/抽屉打开（后台静默刷新与快捷键守卫共用）
 function anyDialogOpen() {
-  return ['inspector', 'set-card', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card']
+  return ['inspector', 'set-card', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card', 'admin-card', 'confirm-card', 'pwd-card']
     .some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
 }
 
 document.addEventListener('keydown', (e) => {
   // Esc：Inspector → 字典卡片 → 学期卡片 → 考试卡片 → 删除选择 → 标签卡片 → 当天卡片 → 时间线浮层
   if (e.key === 'Escape') {
+    if (!$('#confirm-card').hidden) { closeConfirmCard(false); return; }
+    if (!$('#pwd-card').hidden) { closePwdModal(); return; }
+    if (!$('#admin-card').hidden) { closeAdminPanel(); return; }
     if (!$('#inspector').hidden) closeInspector();
     else if (!$('#set-card').hidden) closeSettings();
     else if (!$('#opt-card').hidden) closeOptManager();
@@ -1038,8 +1041,8 @@ function openInspector(id) {
   $('#scrim').hidden = false;
 }
 
-function closeInspector(force) {
-  if (force !== true && inspDirty && !confirm('抽屉中有未保存的修改，确定关闭？')) return;
+async function closeInspector(force) {
+  if (force !== true && inspDirty && !(await confirmCard('放弃修改', '抽屉中有未保存的修改，确定关闭？'))) return;
   inspDirty = false;
   $('#inspector').classList.remove('open');
   $('#scrim').hidden = true;
@@ -1086,7 +1089,7 @@ $('#insp-form').addEventListener('submit', async (e) => {
 $('#ed-delete').addEventListener('click', async () => {
   const id = $('#ed-id').value;
   const t = taskById[id];
-  if (!confirm(`删除任务「${t ? t.title : ''}」？\n删除后会移入垃圾桶，可随时找回。`)) return;
+  if (!(await confirmCard('删除任务', `删除任务「${t ? t.title : ''}」？\n删除后会移入垃圾桶，可随时找回。`))) return;
   try {
     await api(`/api/tasks/${id}`, { method: 'DELETE' });
     closeInspector(true);
@@ -1243,7 +1246,7 @@ $('#exams-view').addEventListener('click', async (e) => {
         await toggleExamTrash(true);
       } else if (e.target.closest('.exr-del')) {
         const x = examTrashCache[id];
-        if (!confirm(`彻底删除考试「${x ? x.subject : ''}」？此操作不可恢复`)) return;
+        if (!(await confirmCard('彻底删除考试', `彻底删除考试「${x ? x.subject : ''}」？此操作不可恢复`))) return;
         await api(`/api/exams-trash/${id}`, { method: 'DELETE' });
         await toggleExamTrash(true);
       }
@@ -1367,7 +1370,7 @@ $('#exam-form').addEventListener('submit', async (e) => {
   };
   if (!body.subject || !body.exam_date || !body.start_time) { alert('科目、考试日期、开始时间为必填'); return; }
   if (body.inv_a && body.inv_b && body.inv_a === body.inv_b
-      && !confirm('监考甲和监考乙是同一人，确定保存？')) return;
+      && !(await confirmCard('确认保存', '监考甲和监考乙是同一人，确定保存？'))) return;
   try {
     if (id) await api(`/api/exams/${id}`, { method: 'PUT', body: JSON.stringify(body) });
     else await api('/api/exams', { method: 'POST', body: JSON.stringify(body) });
@@ -1529,7 +1532,7 @@ $('#opt-rows').addEventListener('click', async (e) => {
       const msg = affected.length
         ? `删除该选项？${affected.length} 场考试的此字段将被清空（可撤销）`
         : '删除该选项？';
-      if (!confirm(msg)) return;
+      if (!(await confirmCard('删除选项', msg))) return;
       await api(`/api/options/${optKind}/${encodeURIComponent(name)}`, { method: 'DELETE' });
       showToast(`已删除选项「${name}」`, async () => {
         await api('/api/options', { method: 'POST', body: JSON.stringify({ kind: optKind, name }) }).catch(() => {});
@@ -1654,7 +1657,7 @@ $('#sem-rows').addEventListener('click', async (e) => {
         return w && w.sem.id === s.id;
       }).length;
       const msg = used ? `删除「${s.name}」？${used} 场考试将不再显示教学周` : `删除「${s.name}」？`;
-      if (!confirm(msg)) return;
+      if (!(await confirmCard('删除学期', msg))) return;
       await api(`/api/semesters/${id}`, { method: 'DELETE' });
       showToast(`已删除「${s.name}」`, async () => {
         await api('/api/semesters', { method: 'POST', body: JSON.stringify({ start_date: s.start_date, weeks: s.weeks }) });
@@ -2075,7 +2078,7 @@ $('#set-import-file').addEventListener('change', async (e) => {
   const nT = (payload.tasks || []).length + (payload.trash || []).length;
   const nE = (payload.exams || []).length + (payload.examTrash || []).length;
   const nS = (payload.semesters || []).length;
-  if (!confirm(`导入将【覆盖当前全部数据】！\n\n备份含：任务 ${nT} 条 · 考试 ${nE} 场 · 学期 ${nS} 个\n导出时间：${payload.exported_at || '未知'}\n\n建议先导出当前数据留底。确定继续导入？`)) return;
+  if (!(await confirmCard('导入覆盖', `导入将【覆盖当前全部数据】！\n\n备份含：任务 ${nT} 条 · 考试 ${nE} 场 · 学期 ${nS} 个\n导出时间：${payload.exported_at || '未知'}\n\n建议先导出当前数据留底。确定继续导入？`))) return;
   try {
     await api('/api/import', { method: 'POST', body: JSON.stringify({ ...payload, replace: true }) });
     closeSettings();
@@ -2083,8 +2086,8 @@ $('#set-import-file').addEventListener('change', async (e) => {
     await refresh();
   } catch (err) { alert('导入失败: ' + err.message); }
 });
-$('#set-reset').addEventListener('click', () => {
-  if (!confirm('重置所有偏好设置？（不影响任务数据，仅恢复界面默认）')) return;
+$('#set-reset').addEventListener('click', async () => {
+  if (!(await confirmCard('重置偏好', '重置所有偏好设置？（不影响任务数据，仅恢复界面默认）'))) return;
   try { localStorage.removeItem(SETTINGS_KEY); localStorage.removeItem(PREFS_KEY); } catch {}
   location.reload();
 });
@@ -2110,6 +2113,80 @@ function showAuthError(form, msg) {
   el.textContent = msg;
   el.hidden = false;
 }
+
+// 通用确认卡片（返回 Promise<boolean>）
+let confirmResolve = null;
+function confirmCard(title, text) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    $('#confirm-title').textContent = title;
+    $('#confirm-text').textContent = text;
+    $('#confirm-card').hidden = false;
+    $('#confirm-scrim').hidden = false;
+    setTimeout(() => $('#confirm-ok').focus(), 40);
+  });
+}
+function closeConfirmCard(result) {
+  $('#confirm-card').hidden = true;
+  $('#confirm-scrim').hidden = true;
+  if (confirmResolve) { confirmResolve(!!result); confirmResolve = null; }
+}
+$('#confirm-ok').addEventListener('click', () => closeConfirmCard(true));
+$('#confirm-cancel').addEventListener('click', () => closeConfirmCard(false));
+$('#confirm-scrim').addEventListener('click', () => closeConfirmCard(false));
+
+// 修改密码卡片（self=改自己，admin=管理员改任意账号）
+let pwdMode = 'self';
+let pwdTargetId = null;
+function openPwdSelf() {
+  pwdMode = 'self';
+  pwdTargetId = null;
+  $('#pwd-title').innerHTML = 'PASSWORD <i>/ 修改密码</i>';
+  $('#pwd-old').hidden = false;
+  $('#pwd-old').value = '';
+  $('#pwd-input').value = '';
+  $('#pwd-input2').value = '';
+  $('#pwd-error').hidden = true;
+  $('#pwd-card').hidden = false;
+  $('#pwd-scrim').hidden = false;
+  setTimeout(() => $('#pwd-old').focus(), 40);
+}
+function openPwdAdmin(id, name) {
+  pwdMode = 'admin';
+  pwdTargetId = id;
+  $('#pwd-title').innerHTML = `PASSWORD <i>/ 修改「${escapeHtml(name)}」密码</i>`;
+  $('#pwd-old').hidden = true;
+  $('#pwd-input').value = '';
+  $('#pwd-input2').value = '';
+  $('#pwd-error').hidden = true;
+  $('#pwd-card').hidden = false;
+  $('#pwd-scrim').hidden = false;
+  setTimeout(() => $('#pwd-input').focus(), 40);
+}
+function closePwdModal() {
+  $('#pwd-card').hidden = true;
+  $('#pwd-scrim').hidden = true;
+  pwdTargetId = null;
+}
+$('#pwd-cancel').addEventListener('click', closePwdModal);
+$('#pwd-scrim').addEventListener('click', closePwdModal);
+$('#pwd-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const p1 = $('#pwd-input').value;
+  const p2 = $('#pwd-input2').value;
+  if (p1.length < 6 || p1.length > 100) { $('#pwd-error').textContent = '密码需 6-100 位'; $('#pwd-error').hidden = false; return; }
+  if (p1 !== p2) { $('#pwd-error').textContent = '两次输入不一致'; $('#pwd-error').hidden = false; return; }
+  try {
+    if (pwdMode === 'self') {
+      await api('/api/auth/password', { method: 'PUT', body: JSON.stringify({ old_password: $('#pwd-old').value, password: p1 }) });
+    } else {
+      await api(`/api/admin/users/${pwdTargetId}/password`, { method: 'PUT', body: JSON.stringify({ password: p1 }) });
+    }
+    closePwdModal();
+    showToast('密码已更新');
+    if (pwdMode === 'admin') await loadAdminPanel();
+  } catch (err) { $('#pwd-error').textContent = err.message; $('#pwd-error').hidden = false; }
+});
 async function checkAuth() {
   const res = await fetch('/api/auth/me', { headers: { 'Content-Type': 'application/json' } });
   if (!res.ok) return null;
@@ -2161,8 +2238,10 @@ $('#set-logout').addEventListener('click', async () => {
   showAuthScreen();
 });
 
+$('#set-pwd').addEventListener('click', () => { closeSettings(); openPwdSelf(); });
+
 $('#set-delete-account').addEventListener('click', async () => {
-  if (!confirm('注销账号将永久删除你的账号和全部数据，且不可恢复。确定注销？')) return;
+  if (!(await confirmCard('注销账号', '注销账号将永久删除你的账号和全部数据，且不可恢复。确定注销？'))) return;
   try {
     await api('/api/auth/me', { method: 'DELETE' });
     showAuthScreen();
@@ -2170,8 +2249,8 @@ $('#set-delete-account').addEventListener('click', async () => {
 });
 
 $('#set-clear-data').addEventListener('click', async () => {
-  if (!confirm('将删除当前账号的全部任务、考试、学期、标签与字典数据（账号保留）。确定？')) return;
-  if (!confirm('此操作不可恢复，再次确认清空全部数据？')) return;
+  if (!(await confirmCard('清空数据', '将删除当前账号的全部任务、考试、学期、标签与字典数据（账号保留）。确定？'))) return;
+  if (!(await confirmCard('再次确认', '此操作不可恢复，再次确认清空全部数据？'))) return;
   try {
     await api('/api/me/data', { method: 'DELETE' });
     showToast('已清空全部数据');
@@ -2224,15 +2303,11 @@ $('#admin-user-rows').addEventListener('click', async (e) => {
   const name = row.dataset.name || row.querySelector('.tag-name').textContent;
   try {
     if (e.target.closest('.admin-del')) {
-      if (!confirm(`删除账号「${name}」？其全部数据将一并删除，不可恢复。`)) return;
+      if (!(await confirmCard('删除账号', `删除账号「${name}」？其全部数据将一并删除，不可恢复。`))) return;
       await api(`/api/admin/users/${id}`, { method: 'DELETE' });
       await loadAdminPanel();
     } else if (e.target.closest('.admin-pwd')) {
-      const np = prompt(`为「${name}」设置新密码（6-100 位）：`);
-      if (np == null) return;
-      if (np.length < 6 || np.length > 100) { alert('密码需 6-100 位'); return; }
-      await api(`/api/admin/users/${id}/password`, { method: 'PUT', body: JSON.stringify({ password: np }) });
-      showToast('密码已更新');
+      openPwdAdmin(id, name);
     }
   } catch (err) { alert(err.message); }
 });
