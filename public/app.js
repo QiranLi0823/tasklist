@@ -143,7 +143,7 @@ async function refresh() {
     allTags.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   $('#tag-list').innerHTML = allTags.map((t) => `<option value="${escapeHtml(t)}">`).join('');
   $('#qa-tag').value = allTags.includes(qaTag) ? qaTag : '';
-  $('#qa-priority').value = qaPri || '2';
+  $('#qa-priority').value = qaPri || String(settings.defPriority);
   if (pendingQa) {
     if (pendingQa.tag && allTags.includes(pendingQa.tag)) $('#qa-tag').value = pendingQa.tag;
     if (pendingQa.priority) $('#qa-priority').value = pendingQa.priority;
@@ -492,7 +492,7 @@ async function handleListClick(e) {
     const t = taskById[id];
     const done = t && t.done ? 0 : 1;
     try {
-      if (done) { row.classList.add('checking'); await sleep(520); }
+      if (done && settings.anim) { row.classList.add('checking'); await sleep(520); }
       await api(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify({ done }) });
       showToast(done ? '已完成，即将归档' : '已恢复为未完成',
         () => api(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify({ done: done ? 0 : 1 }) }));
@@ -533,7 +533,7 @@ function showToast(msg, undoFn) {
   }
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, 5000);
+  toastTimer = setTimeout(hideToast, (typeof settings !== 'undefined' && settings.undoMs) || 5000);
 }
 function hideToast() { $('#toast').hidden = true; clearTimeout(toastTimer); }
 
@@ -642,7 +642,7 @@ $('#search-clear').addEventListener('click', () => {
 
 // 是否有任意弹窗/抽屉打开（后台静默刷新与快捷键守卫共用）
 function anyDialogOpen() {
-  return ['inspector', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card']
+  return ['inspector', 'set-card', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card']
     .some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
 }
 
@@ -650,6 +650,7 @@ document.addEventListener('keydown', (e) => {
   // Esc：Inspector → 字典卡片 → 学期卡片 → 考试卡片 → 删除选择 → 标签卡片 → 当天卡片 → 时间线浮层
   if (e.key === 'Escape') {
     if (!$('#inspector').hidden) closeInspector();
+    else if (!$('#set-card').hidden) closeSettings();
     else if (!$('#opt-card').hidden) closeOptManager();
     else if (!$('#sem-card').hidden) closeSemCard();
     else if (!$('#exam-card').hidden) closeExamForm();
@@ -687,6 +688,8 @@ document.addEventListener('keydown', (e) => {
     if (state.layout !== 'list') switchLayout('list');
   } else if (k === 'c') {
     if (state.layout !== 'calendar') switchLayout('calendar');
+  } else if (k === 's') {
+    e.preventDefault(); openSettings();
   }
 });
 
@@ -842,6 +845,7 @@ const tlSide = $('.timeline-side');
 let tlHoverTimer = null;
 tlSide.addEventListener('mouseenter', () => {
   clearTimeout(tlHoverTimer);
+  if (!settings.hoverOpen) return;
   if (state.tlMode !== 'rail' || !$('#inspector').hidden) return;
   setTlMode('overlay');
 });
@@ -1079,7 +1083,9 @@ function timeDiffMinutes(a, b) {
 }
 
 function examRowHtml(x) {
-  const invs = [x.inv_a, x.inv_b].filter(Boolean).join(' / ') || '待定';
+  const invA = x.my_role === 'a' ? '我' : (x.inv_a || '');
+  const invB = x.my_role === 'b' ? '我' : (x.inv_b || '');
+  const invs = [invA, invB].filter(Boolean).join(' / ') || '待定';
   const place = [x.campus, x.room].filter(Boolean).join(' · ') || '地点待定';
   return `
     <li class="row exam-row" data-id="${x.id}">
@@ -1211,10 +1217,10 @@ function fillOptionSelects() {
   }
 }
 
-function syncInvA() {
-  const on = $('#ex-a-is-teacher').checked;
-  $('#ex-inv-a').disabled = on;
-  if (on) $('#ex-inv-a').value = $('#ex-teacher').value;
+function syncPartner() {
+  const on = $('#ex-partner-is-teacher').checked;
+  $('#ex-partner').disabled = on;
+  if (on) $('#ex-partner').value = $('#ex-teacher').value;
 }
 
 function syncExamEnd() {
@@ -1239,12 +1245,14 @@ async function openExamForm(id) {
   $('#ex-teacher').value = x ? x.teacher : '';
   $('#ex-date').value = x ? x.exam_date : '';
   $('#ex-start').value = x ? x.start_time : '';
-  $('#ex-dur').value = x ? x.duration_min : 110;
+  $('#ex-dur').value = x ? x.duration_min : settings.examDuration;
   $('#ex-room').value = x ? x.room : '';
-  $('#ex-inv-b').value = x ? x.inv_b : '';
-  $('#ex-a-is-teacher').checked = x ? !!x.a_is_teacher : false;
-  $('#ex-inv-a').value = x ? x.inv_a : '';
-  $('#ex-arrive').value = x ? x.arrive_min : 20;
+  const role = x && x.my_role === 'b' ? 'b' : 'a';
+  $('#ex-my-role').value = role;
+  // 我的槽位不存名字，搭档姓名在另一槽位
+  $('#ex-partner').value = x ? (role === 'a' ? x.inv_b : x.inv_a) : '';
+  $('#ex-partner-is-teacher').checked = x ? !!x.a_is_teacher : false;
+  $('#ex-arrive').value = x ? x.arrive_min : settings.examArrive;
   $('#ex-priority').value = x ? x.priority : 2;
   $('#ex-notes').value = x ? x.notes : '';
   $('#ex-end').value = x ? x.end_time : '';
@@ -1254,7 +1262,7 @@ async function openExamForm(id) {
   $('#ex-task-link').textContent = x && x.task_id
     ? `已关联任务 #${x.task_id} · 保存后同步标题与时间`
     : '保存后自动生成监考任务（#考试 标签）';
-  syncInvA();
+  syncPartner();
   updateExWeekHint();
   $('#exam-card').hidden = false;
   $('#exam-scrim').hidden = false;
@@ -1269,8 +1277,8 @@ function closeExamForm() {
 $('#exam-card-close').addEventListener('click', closeExamForm);
 $('#exam-scrim').addEventListener('click', closeExamForm);
 $('#ex-cancel').addEventListener('click', closeExamForm);
-$('#ex-a-is-teacher').addEventListener('change', syncInvA);
-$('#ex-teacher').addEventListener('input', () => { if ($('#ex-a-is-teacher').checked) syncInvA(); });
+$('#ex-partner-is-teacher').addEventListener('change', syncPartner);
+$('#ex-teacher').addEventListener('input', () => { if ($('#ex-partner-is-teacher').checked) syncPartner(); });
 $('#ex-start').addEventListener('input', syncExamEnd);
 $('#ex-dur').addEventListener('input', syncExamEnd);
 $('#ex-date').addEventListener('input', updateExWeekHint);
@@ -1283,6 +1291,10 @@ $('#ex-end').addEventListener('input', () => {
 $('#exam-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = $('#ex-id').value;
+  const myRole = $('#ex-my-role').value === 'b' ? 'b' : 'a';
+  const partner = $('#ex-partner-is-teacher').checked
+    ? $('#ex-teacher').value.trim()
+    : $('#ex-partner').value.trim();
   const body = {
     subject: $('#ex-subject').value.trim(),
     teacher: $('#ex-teacher').value.trim(),
@@ -1293,9 +1305,10 @@ $('#exam-form').addEventListener('submit', async (e) => {
     campus: $('#ex-campus').value,
     room: $('#ex-room').value.trim(),
     department: $('#ex-dept').value,
-    inv_a: $('#ex-inv-a').value.trim(),
-    inv_b: $('#ex-inv-b').value.trim(),
-    a_is_teacher: $('#ex-a-is-teacher').checked ? 1 : 0,
+    my_role: myRole,
+    a_is_teacher: $('#ex-partner-is-teacher').checked ? 1 : 0,
+    inv_a: myRole === 'a' ? '' : partner,
+    inv_b: myRole === 'a' ? partner : '',
     arrive_min: Number($('#ex-arrive').value || 0),
     priority: Number($('#ex-priority').value),
     notes: $('#ex-notes').value,
@@ -1323,8 +1336,20 @@ $('#ex-delete').addEventListener('click', () => {
   closeExamForm();
   $('#exdel-text').textContent = `将删除考试「${x.subject}」（${x.exam_date} ${x.start_time}–${x.end_time}）。关联任务如何处理？`;
   $('#exdel-both').hidden = !x.task_id;
+  // 按设置的默认删除行为强调并聚焦对应按钮
+  if (x.task_id) {
+    const preferBoth = settings.examDelTask !== 'only';
+    $('#exdel-both').className = preferBoth ? 'btn-solid' : 'btn-line';
+    $('#exdel-only').className = preferBoth ? 'btn-line' : 'btn-solid';
+  }
   $('#exdel-card').hidden = false;
   $('#exdel-scrim').hidden = false;
+  requestAnimationFrame(() => {
+    const primary = x.task_id
+      ? (settings.examDelTask === 'only' ? $('#exdel-only') : $('#exdel-both'))
+      : $('#exdel-cancel');
+    primary.focus();
+  });
 });
 
 function closeExdel() {
@@ -1769,12 +1794,175 @@ function loadPrefs() {
   } catch {}
 }
 
+// ---------- 设置 ----------
+
+const SETTINGS_KEY = 'tasklist-settings-v1';
+const ACCENT_TINTS = {
+  '#002FA7': '#EAEFFA',   // 克莱因蓝
+  '#111111': '#EFEFEF',   // 墨黑
+  '#B23A2E': '#F7ECEA',   // 砖红
+  '#1F6B4A': '#E9F2ED',   // 森林绿
+};
+const settings = {
+  accent: '#002FA7',
+  density: 'cozy',        // cozy | compact
+  tlDefault: 'rail',      // rail | pinned
+  hoverOpen: true,
+  startView: '',          // '' = 记住上次
+  startLayout: '',
+  startSort: '',
+  defPriority: 2,
+  undoMs: 5000,
+  anim: true,
+  examDuration: 110,      // 考试默认时长（分）
+  examArrive: 20,         // 考试默认提前到场（分）
+  examDelTask: 'both',    // 删除考试默认：both=连带任务 | only=仅删考试
+};
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (s && typeof s === 'object') Object.assign(settings, s);
+  } catch {}
+}
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+}
+
+// 把 settings 应用到界面（强调色 / 密度 / 动画），并同步卡片内控件
+function applySettings() {
+  const tint = ACCENT_TINTS[settings.accent] || '#EAEFFA';
+  document.documentElement.style.setProperty('--signal', settings.accent);
+  document.documentElement.style.setProperty('--signal-tint', tint);
+  document.body.classList.toggle('density-compact', settings.density === 'compact');
+  document.body.classList.toggle('reduce-anim', !settings.anim);
+  document.querySelectorAll('#set-accent .accent-dot')
+    .forEach((d) => d.classList.toggle('active', d.dataset.accent === settings.accent));
+  $('#set-density').value = settings.density;
+  $('#set-tl').value = settings.tlDefault;
+  $('#set-hover').checked = !!settings.hoverOpen;
+  $('#set-view').value = settings.startView || '';
+  $('#set-layout').value = settings.startLayout || '';
+  $('#set-sort').value = settings.startSort || '';
+  $('#set-pri').value = String(settings.defPriority);
+  $('#set-undo').value = String(settings.undoMs);
+  $('#set-anim').checked = !!settings.anim;
+  $('#set-exam-dur').value = settings.examDuration;
+  $('#set-exam-arrive').value = settings.examArrive;
+  $('#set-exam-del').value = settings.examDelTask;
+}
+
+let setLastFocus = null;
+function openSettings() {
+  applySettings();
+  setLastFocus = document.activeElement;
+  $('#set-card').hidden = false;
+  $('#set-scrim').hidden = false;
+  $('#set-card-close').focus();
+}
+function closeSettings() {
+  $('#set-card').hidden = true;
+  $('#set-scrim').hidden = true;
+  if (setLastFocus && document.contains(setLastFocus)) setLastFocus.focus();
+  setLastFocus = null;
+}
+
+async function exportBackup() {
+  try {
+    const [tasks, trash, exams, examTrash, semesters, tags, options] = await Promise.all([
+      api('/api/tasks'), api('/api/tasks?view=trash'), api('/api/exams'),
+      api('/api/exams?view=trash'), api('/api/semesters'), api('/api/tags'), api('/api/options'),
+    ]);
+    const payload = {
+      app: 'tasklist', version: 1, exported_at: new Date().toISOString(),
+      tasks, trash, exams, examTrash, semesters, tags, options,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `tasklist-backup-${todayStr()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('已导出备份 JSON');
+  } catch (err) { alert('导出失败: ' + err.message); }
+}
+
+$('#settings-btn').addEventListener('click', openSettings);
+$('#set-card-close').addEventListener('click', closeSettings);
+$('#set-scrim').addEventListener('click', closeSettings);
+
+$('#set-accent').addEventListener('click', (e) => {
+  const dot = e.target.closest('.accent-dot');
+  if (!dot) return;
+  settings.accent = dot.dataset.accent;
+  saveSettings(); applySettings();
+});
+$('#set-density').addEventListener('change', (e) => { settings.density = e.target.value; saveSettings(); applySettings(); });
+$('#set-tl').addEventListener('change', (e) => { settings.tlDefault = e.target.value; saveSettings(); setTlMode(settings.tlDefault); });
+$('#set-hover').addEventListener('change', (e) => { settings.hoverOpen = e.target.checked; saveSettings(); });
+$('#set-view').addEventListener('change', (e) => { settings.startView = e.target.value; saveSettings(); });
+$('#set-layout').addEventListener('change', (e) => { settings.startLayout = e.target.value; saveSettings(); });
+$('#set-sort').addEventListener('change', (e) => { settings.startSort = e.target.value; saveSettings(); });
+$('#set-pri').addEventListener('change', (e) => { settings.defPriority = Number(e.target.value); saveSettings(); });
+$('#set-undo').addEventListener('change', (e) => { settings.undoMs = Number(e.target.value); saveSettings(); });
+$('#set-anim').addEventListener('change', (e) => { settings.anim = e.target.checked; saveSettings(); applySettings(); });
+$('#set-exam-dur').addEventListener('change', (e) => {
+  const v = Number(e.target.value);
+  settings.examDuration = (v >= 10 && v <= 600) ? v : 110;
+  e.target.value = settings.examDuration; saveSettings();
+});
+$('#set-exam-arrive').addEventListener('change', (e) => {
+  const v = Number(e.target.value);
+  settings.examArrive = (v >= 0 && v <= 240) ? v : 20;
+  e.target.value = settings.examArrive; saveSettings();
+});
+$('#set-exam-del').addEventListener('change', (e) => { settings.examDelTask = e.target.value === 'only' ? 'only' : 'both'; saveSettings(); });
+
+// 数据管理入口：先关设置卡，再打开对应卡片
+$('#set-goto-sem').addEventListener('click', () => { closeSettings(); openSemCard(); });
+$('#set-goto-tag').addEventListener('click', () => { closeSettings(); openTagManager(); });
+$('#set-goto-opt').addEventListener('click', () => { closeSettings(); openOptManager('campus'); });
+$('#set-export').addEventListener('click', exportBackup);
+$('#set-import').addEventListener('click', () => $('#set-import-file').click());
+$('#set-import-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';   // 允许再次选择同一文件
+  if (!file) return;
+  let payload;
+  try { payload = JSON.parse(await file.text()); }
+  catch { alert('文件不是合法 JSON'); return; }
+  if (!payload || payload.app !== 'tasklist') { alert('这不是本应用导出的备份文件'); return; }
+  const nT = (payload.tasks || []).length + (payload.trash || []).length;
+  const nE = (payload.exams || []).length + (payload.examTrash || []).length;
+  const nS = (payload.semesters || []).length;
+  if (!confirm(`导入将【覆盖当前全部数据】！\n\n备份含：任务 ${nT} 条 · 考试 ${nE} 场 · 学期 ${nS} 个\n导出时间：${payload.exported_at || '未知'}\n\n建议先导出当前数据留底。确定继续导入？`)) return;
+  try {
+    await api('/api/import', { method: 'POST', body: JSON.stringify({ ...payload, replace: true }) });
+    closeSettings();
+    showToast('导入完成，数据已恢复');
+    await refresh();
+  } catch (err) { alert('导入失败: ' + err.message); }
+});
+$('#set-reset').addEventListener('click', () => {
+  if (!confirm('重置所有偏好设置？（不影响任务数据，仅恢复界面默认）')) return;
+  try { localStorage.removeItem(SETTINGS_KEY); localStorage.removeItem(PREFS_KEY); } catch {}
+  location.reload();
+});
+
 // ---------- 启动 ----------
 
 function init() {
   loadPrefs();
+  loadSettings();
+  // 设置里的启动默认优先于「记住上次」
+  if (settings.startView) state.view = settings.startView;
+  if (settings.startLayout) state.layout = settings.startLayout;
+  if (settings.startSort) state.sort = settings.startSort;
+  state.tlMode = settings.tlDefault === 'pinned' ? 'pinned' : 'rail';
   loadQuickDraft();
   $('#sort-select').value = state.sort;
+  $('#qa-priority').value = String(settings.defPriority);
+  applySettings();
   setTlMode(state.tlMode);
   if (state.layout === 'calendar') {
     switchLayout('calendar');   // 内部会 refresh

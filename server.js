@@ -366,6 +366,13 @@ db.exec(`
   );
 `);
 
+// 兼容旧库：补充 my_role（我的监考身份：'a'=监考甲 / 'b'=监考乙）
+// 该槽位不存名字、渲染为"我"，搭档姓名存到另一槽位
+const examCols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
+if (!examCols.includes('my_role')) {
+  db.exec(`ALTER TABLE exams ADD COLUMN my_role TEXT NOT NULL DEFAULT 'a'`);
+}
+
 function addDaysSrv(base, n) {
   const [y, m, d] = base.split('-').map(Number);
   return fmtDate(new Date(y, m - 1, d + n));
@@ -379,7 +386,10 @@ function minToTime(t) {
   return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
 }
 function examTaskTitle(x) {
-  const invs = [x.inv_a, x.inv_b].filter(Boolean).join('/');
+  // my_role 槽位是"我"（不存名字），另一槽位是搭档姓名
+  const a = x.my_role === 'a' ? '我' : (x.inv_a || '');
+  const b = x.my_role === 'b' ? '我' : (x.inv_b || '');
+  const invs = [a, b].filter(Boolean).join('/');
   return invs ? `监考（${invs}）：${x.subject}` : `监考：${x.subject}`;
 }
 function examTaskDue(x) {
@@ -460,13 +470,13 @@ app.post('/api/exams', (req, res) => {
     room: String(b.room || '').trim(),
     inv_a: String(b.inv_a || '').trim(),
     inv_b: String(b.inv_b || '').trim(),
-    a_is_teacher: b.a_is_teacher ? 1 : 0,
+    a_is_teacher: b.a_is_teacher ? 1 : 0,   // 复用为"搭档是任课老师"标记
+    my_role: b.my_role === 'b' ? 'b' : 'a', // 我的监考身份槽位（该槽不存名字）
     department: String(b.department || '').trim(),
     arrive_min: b.arrive_min === undefined || b.arrive_min === '' ? 20 : Number(b.arrive_min),
     priority: Number(b.priority || 2),
     notes: String(b.notes || ''),
   };
-  if (x.a_is_teacher) x.inv_a = x.teacher;
   if (b.end_time) {
     x.end_time = b.end_time;
     let d = timeToMin(x.end_time) - timeToMin(x.start_time);
@@ -477,9 +487,9 @@ app.post('/api/exams', (req, res) => {
   }
   const info = db.prepare(
     `INSERT INTO exams (subject,teacher,exam_date,start_time,duration_min,end_time,campus,room,
-       inv_a,inv_b,a_is_teacher,department,arrive_min,priority,notes)
+       inv_a,inv_b,a_is_teacher,my_role,department,arrive_min,priority,notes)
      VALUES (@subject,@teacher,@exam_date,@start_time,@duration_min,@end_time,@campus,@room,
-       @inv_a,@inv_b,@a_is_teacher,@department,@arrive_min,@priority,@notes)`
+       @inv_a,@inv_b,@a_is_teacher,@my_role,@department,@arrive_min,@priority,@notes)`
   ).run(x);
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(info.lastInsertRowid);
   const taskId = db.transaction(() => syncExamTask(exam))();
@@ -488,7 +498,7 @@ app.post('/api/exams', (req, res) => {
 });
 
 const EXAM_FIELDS = ['subject', 'teacher', 'exam_date', 'start_time', 'duration_min', 'end_time',
-  'campus', 'room', 'inv_a', 'inv_b', 'a_is_teacher', 'department', 'arrive_min', 'priority', 'notes'];
+  'campus', 'room', 'inv_a', 'inv_b', 'a_is_teacher', 'my_role', 'department', 'arrive_min', 'priority', 'notes'];
 
 // 更新考试（同步关联任务的标题/时间/优先级）
 app.put('/api/exams/:id', (req, res) => {
@@ -503,7 +513,7 @@ app.put('/api/exams/:id', (req, res) => {
   m.arrive_min = Number(m.arrive_min);
   m.priority = Number(m.priority);
   m.a_is_teacher = m.a_is_teacher ? 1 : 0;
-  if (m.a_is_teacher) m.inv_a = m.teacher;
+  m.my_role = m.my_role === 'b' ? 'b' : 'a';
   if (req.body.end_time !== undefined && req.body.end_time) {
     m.end_time = req.body.end_time;
     let d = timeToMin(m.end_time) - timeToMin(m.start_time);
@@ -515,7 +525,7 @@ app.put('/api/exams/:id', (req, res) => {
   db.prepare(
     `UPDATE exams SET subject=@subject, teacher=@teacher, exam_date=@exam_date, start_time=@start_time,
        duration_min=@duration_min, end_time=@end_time, campus=@campus, room=@room, inv_a=@inv_a,
-       inv_b=@inv_b, a_is_teacher=@a_is_teacher, department=@department, arrive_min=@arrive_min,
+       inv_b=@inv_b, a_is_teacher=@a_is_teacher, my_role=@my_role, department=@department, arrive_min=@arrive_min,
        priority=@priority, notes=@notes, updated_at=datetime('now')
      WHERE id=@id`
   ).run({ ...m, id: ex.id });
@@ -701,6 +711,56 @@ app.delete('/api/semesters/:id', (req, res) => {
   const info = db.prepare('DELETE FROM semesters WHERE id = ?').run(req.params.id);
   if (!info.changes) return res.status(404).json({ error: '学期不存在' });
   res.json({ ok: true });
+});
+
+// ═══════════ 数据导入（全量恢复，覆盖当前数据） ═══════════
+
+// 按表实际列插入：只用行里存在的列，缺失列走 DEFAULT；保留 id 以维持 exam.task_id 关联
+function importRows(table, rows) {
+  if (!Array.isArray(rows) || !rows.length) return 0;
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  const cache = {};
+  let n = 0;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const use = cols.filter((c) => r[c] !== undefined);
+    if (!use.length) continue;
+    const key = use.join(',');
+    if (!cache[key]) {
+      cache[key] = db.prepare(`INSERT INTO ${table} (${use.join(',')}) VALUES (${use.map((c) => '@' + c).join(',')})`);
+    }
+    const obj = {};
+    for (const c of use) obj[c] = r[c];
+    cache[key].run(obj);
+    n++;
+  }
+  return n;
+}
+
+app.post('/api/import', (req, res) => {
+  const b = req.body || {};
+  if (b.replace !== true) {
+    return res.status(400).json({ error: '需显式指定 replace:true（导入会覆盖当前全部数据）' });
+  }
+  const counts = db.transaction(() => {
+    db.exec(`DELETE FROM tasks; DELETE FROM exams; DELETE FROM semesters; DELETE FROM tags; DELETE FROM options;
+             DELETE FROM sqlite_sequence WHERE name IN ('tasks','exams','semesters');`);
+    // 标签：兼容导出格式 [{tag,count}] 与原始行 [{name}]
+    const tagIns = db.prepare(`INSERT OR IGNORE INTO tags (name) VALUES (?)`);
+    let tn = 0;
+    for (const t of (Array.isArray(b.tags) ? b.tags : [])) {
+      const name = t && (t.name || t.tag);
+      if (name) { tagIns.run(String(name)); tn++; }
+    }
+    return {
+      tags: tn,
+      options: importRows('options', b.options),
+      semesters: importRows('semesters', b.semesters),
+      tasks: importRows('tasks', [...(b.tasks || []), ...(b.trash || [])]),
+      exams: importRows('exams', [...(b.exams || []), ...(b.examTrash || [])]),
+    };
+  })();
+  res.json({ ok: true, imported: counts });
 });
 
 // 未匹配的 /api 路由 → JSON 404（须放在所有 API 路由之后）

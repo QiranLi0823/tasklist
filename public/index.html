@@ -92,6 +92,7 @@
             <option value="created">按创建时间</option>
             <option value="manual">手动拖拽</option>
           </select>
+          <button class="txt-btn" id="settings-btn" type="button" title="设置（S）">设置 SETTINGS</button>
         </div>
       </div>
     </header>
@@ -304,11 +305,11 @@
         </span></label>
     </div>
     <div class="fld-grid fld-grid-3">
-      <label class="fld"><span class="fld-label">INVIGILATOR A <i>/ 监考甲</i></span>
-        <input type="text" id="ex-inv-a" maxlength="50"></label>
-      <label class="checkline"><input type="checkbox" id="ex-a-is-teacher"><span>监考甲是任课老师</span></label>
-      <label class="fld"><span class="fld-label">INVIGILATOR B <i>/ 监考乙</i></span>
-        <input type="text" id="ex-inv-b" maxlength="50"></label>
+      <label class="fld"><span class="fld-label">MY ROLE <i>/ 我的监考身份</i></span>
+        <select id="ex-my-role"><option value="a">监考甲</option><option value="b">监考乙</option></select></label>
+      <label class="fld"><span class="fld-label">PARTNER <i>/ 搭档姓名</i></span>
+        <input type="text" id="ex-partner" maxlength="50" placeholder="另一位监考"></label>
+      <label class="checkline"><input type="checkbox" id="ex-partner-is-teacher"><span>搭档是任课老师</span></label>
     </div>
     <div class="fld-grid fld-grid-3">
       <label class="fld"><span class="fld-label">ARRIVE <i>/ 提前到场(分)</i></span>
@@ -380,6 +381,106 @@
 
 <!-- 时间线悬停预览卡 -->
 <div id="tl-preview" class="tl-preview" hidden></div>
+
+<!-- ═══════════ 设置卡片 ═══════════ -->
+<div class="tag-scrim" id="set-scrim" hidden></div>
+<div class="tag-card settings-card" id="set-card" hidden role="dialog" aria-modal="true" aria-label="设置">
+  <div class="tag-card-head">
+    <strong>SETTINGS <i>/ 设置</i></strong>
+    <button class="icon-btn" id="set-card-close" type="button" aria-label="关闭">✕</button>
+  </div>
+
+  <div class="set-body">
+    <section class="set-sec">
+      <div class="set-sec-title">APPEARANCE <i>/ 外观</i></div>
+      <div class="set-row"><span class="set-label">强调色 ACCENT</span>
+        <span class="set-ctl accent-picker" id="set-accent">
+          <button type="button" class="accent-dot" data-accent="#002FA7" title="克莱因蓝" style="--c:#002FA7"></button>
+          <button type="button" class="accent-dot" data-accent="#111111" title="墨黑" style="--c:#111111"></button>
+          <button type="button" class="accent-dot" data-accent="#B23A2E" title="砖红" style="--c:#B23A2E"></button>
+          <button type="button" class="accent-dot" data-accent="#1F6B4A" title="森林绿" style="--c:#1F6B4A"></button>
+        </span>
+      </div>
+      <label class="set-row"><span class="set-label">界面密度 DENSITY</span>
+        <select class="set-ctl" id="set-density"><option value="cozy">舒适</option><option value="compact">紧凑</option></select>
+      </label>
+      <label class="set-row"><span class="set-label">时间线默认态 TIMELINE</span>
+        <select class="set-ctl" id="set-tl"><option value="rail">收起轨</option><option value="pinned">固定展开</option></select>
+      </label>
+      <label class="set-row"><span class="set-label">悬停自动展开 HOVER</span>
+        <span class="set-ctl"><input type="checkbox" id="set-hover" style="width:auto"></span>
+      </label>
+    </section>
+
+    <section class="set-sec">
+      <div class="set-sec-title">DEFAULTS <i>/ 启动</i></div>
+      <label class="set-row"><span class="set-label">启动视图 VIEW</span>
+        <select class="set-ctl" id="set-view">
+          <option value="">记住上次</option>
+          <option value="today">今日</option><option value="week">本周</option>
+          <option value="backlog">积压</option><option value="done">已完成</option>
+          <option value="all">全部</option>
+        </select>
+      </label>
+      <label class="set-row"><span class="set-label">启动布局 LAYOUT</span>
+        <select class="set-ctl" id="set-layout">
+          <option value="">记住上次</option><option value="list">列表</option><option value="calendar">日历</option>
+        </select>
+      </label>
+      <label class="set-row"><span class="set-label">默认排序 SORT</span>
+        <select class="set-ctl" id="set-sort">
+          <option value="">记住上次</option>
+          <option value="section">分节版面</option><option value="priority">按优先级</option>
+          <option value="due">按截止时间</option><option value="created">按创建时间</option>
+          <option value="manual">手动拖拽</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="set-sec">
+      <div class="set-sec-title">TASK <i>/ 任务</i></div>
+      <label class="set-row"><span class="set-label">默认优先级 PRIORITY</span>
+        <select class="set-ctl" id="set-pri"><option value="1">P1 高</option><option value="2">P2 中</option><option value="3">P3 低</option></select>
+      </label>
+      <label class="set-row"><span class="set-label">撤销提示时长 UNDO</span>
+        <select class="set-ctl" id="set-undo"><option value="3000">3 秒</option><option value="5000">5 秒</option><option value="8000">8 秒</option></select>
+      </label>
+      <label class="set-row"><span class="set-label">归档动画 ANIMATION</span>
+        <span class="set-ctl"><input type="checkbox" id="set-anim" style="width:auto"></span>
+      </label>
+    </section>
+
+    <section class="set-sec">
+      <div class="set-sec-title">EXAM <i>/ 考试默认值</i></div>
+      <label class="set-row"><span class="set-label">默认时长(分) DURATION</span>
+        <input type="number" class="set-ctl" id="set-exam-dur" min="10" max="600" step="5" style="width:100px"></label>
+      <label class="set-row"><span class="set-label">默认提前到场(分) ARRIVE</span>
+        <input type="number" class="set-ctl" id="set-exam-arrive" min="0" max="240" step="5" style="width:100px"></label>
+      <label class="set-row"><span class="set-label">删除考试默认 DELETE</span>
+        <select class="set-ctl" id="set-exam-del"><option value="both">连带关联任务</option><option value="only">仅删考试，保留任务</option></select>
+      </label>
+    </section>
+
+    <section class="set-sec">
+      <div class="set-sec-title">DATA <i>/ 数据管理</i></div>
+      <div class="set-links">
+        <button type="button" class="btn-line" id="set-goto-sem">学期设置</button>
+        <button type="button" class="btn-line" id="set-goto-tag">标签管理</button>
+        <button type="button" class="btn-line" id="set-goto-opt">校区/院系字典</button>
+        <button type="button" class="btn-line" id="set-export">导出备份 JSON</button>
+        <button type="button" class="btn-line danger" id="set-import">导入恢复 JSON</button>
+        <input type="file" id="set-import-file" accept="application/json,.json" hidden>
+      </div>
+      <div class="tag-card-hint">导入会用备份【覆盖当前全部数据】，建议先导出留底</div>
+    </section>
+
+    <section class="set-sec">
+      <div class="set-sec-title">ABOUT <i>/ 关于</i></div>
+      <p class="set-about">数据存于本机 <code>data/tasks.db</code> · 单用户无登录 · v1.0.0<br>偏好设置仅保存在此浏览器（localStorage）。</p>
+      <button type="button" class="btn-line danger" id="set-reset">重置所有偏好</button>
+    </section>
+  </div>
+</div>
 
 <!-- 撤销提示条 -->
 <div id="toast" class="toast" role="status" aria-live="polite" hidden>
