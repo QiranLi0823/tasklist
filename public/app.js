@@ -189,7 +189,7 @@ function renderNav(allTasks, trashCount) {
     done: allTasks.length - pend.length,
     trash: trashCount || 0,
     exams: latestExams.length,
-    all: allTasks.length,
+    all: pend.length,
   };
   document.querySelectorAll('#view-nav .nav-item').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === state.view && !state.due && !state.q);
