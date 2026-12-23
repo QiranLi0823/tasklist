@@ -66,6 +66,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 
 .sidebar {
   grid-area: side;
+  min-width: 0;
   border-right: 2px solid var(--heavy);
   padding: 24px 0 32px;
   display: flex;
@@ -78,7 +79,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 }
 
 /* 右侧时间线：收起=索引轨 / 浮动展开 / 固定展开 */
-.timeline-side { grid-area: tl; }
+.timeline-side { grid-area: tl; min-width: 0; }
 
 /* ── 收起态：44px 索引轨 ── */
 .tl-rail {
@@ -538,7 +539,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   padding: 0 10px;
 }
 .quick-add input[type="text"]:focus { background: var(--wash); }
-.qa-due, .quick-add select {
+.quick-add select {
   border: none;
   border-left: 1px solid var(--rule);
   width: auto;
@@ -546,6 +547,32 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   color: var(--gray);
   padding: 0 10px;
   background: var(--paper);
+}
+.qa-date-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-left: 1px solid var(--rule);
+  padding: 0 10px;
+}
+.qa-date-wrap input {
+  border: none;
+  padding: 0;
+  width: 100%;
+  font-size: 12px;
+  color: var(--gray);
+  background: transparent;
+}
+.qa-date-hint {
+  display: none;
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--faint);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
 }
 .qa-range {
   display: inline-flex; align-items: center;
@@ -1197,8 +1224,8 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .row-move button:active { background: var(--signal-tint); color: var(--signal); }
 
 @media (max-width: 900px) {
-  .shell { grid-template-columns: 1fr; grid-template-areas: "side" "tl" "main"; }
-  .shell.tl-pinned { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "side" "tl" "main"; }
+  .shell.tl-pinned { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
     position: static; height: auto;
     border-right: none;
@@ -1261,11 +1288,13 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .quick-add input[type="text"] { flex-basis: 100%; padding: 12px 14px; font-size: 15px; }
   .qa-plus { display: none; }
   .qa-range { display: none; }
-  .qa-due, .quick-add select { border-left: none; border-top: 1px solid var(--rule); padding: 10px; flex: 1; }
+  .qa-date-wrap, .quick-add select { border-left: none; border-top: 1px solid var(--rule); padding: 10px; flex: 1 1 50%; min-height: 44px; }
+  .qa-date-hint { display: block; }
+  .qa-date-wrap.has-value .qa-date-hint { display: none; }
   .qa-add { border-top: 1px solid var(--heavy); border-left: none; flex-basis: 100%; padding: 13px; }
 
   .row { padding: 12px 4px; gap: 12px; }
-  .row-meta { font-size: 9.5px; gap: 5px; }
+  .row-meta { font-size: 9.5px; gap: 5px; flex-wrap: wrap; white-space: normal; flex-shrink: 1; max-width: 55%; justify-content: flex-end; }
   .sec-head { flex-wrap: wrap; }
 
   .cal-cell { min-height: 56px; padding: 4px; }
@@ -1287,6 +1316,10 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .fld-grid { grid-template-columns: 1fr; }
   .fld-grid-3, .fld-grid-4 { grid-template-columns: 1fr 1fr; }
   .ex-time { min-width: 84px; font-size: 11px; }
+  .row-meta .m-dot { display: none; }
+  .row-meta .m-sub, .row-meta .m-note { display: none; }
+  .m-exam { white-space: normal; }
+  .exam-row .m-dept, .exam-row .m-teacher, .exam-row .ex-locate { display: none; }
   .ex-toolbar { flex-wrap: wrap; }
   .ex-semester { margin-left: 0; order: 3; flex-basis: 100%; }
   .tag-card.wide { width: calc(100vw - 24px); }

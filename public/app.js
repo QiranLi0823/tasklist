@@ -601,10 +601,24 @@ $('#quick-add').addEventListener('submit', async (e) => {
     $('#qa-title').value = '';
     $('#qa-start').value = '';
     $('#qa-due').value = '';
+    syncDateHints();
     pendingQa = null;
     try { localStorage.removeItem(QA_KEY); } catch {}
     await refresh();
   } catch (err) { alert(err.message); }
+});
+
+// 日期框占位提示：空值时显示「开始/截止日期」，有值时隐藏
+function syncDateHints() {
+  ['qa-start', 'qa-due'].forEach((id) => {
+    const el = $('#' + id);
+    el.closest('.qa-date-wrap').classList.toggle('has-value', !!el.value);
+  });
+}
+['qa-start', 'qa-due'].forEach((id) => {
+  const el = $('#' + id);
+  el.addEventListener('input', syncDateHints);
+  el.addEventListener('change', syncDateHints);
 });
 
 // ---------- 手动拖拽排序 ----------
@@ -1908,6 +1922,7 @@ function loadQuickDraft() {
     $('#qa-title').value = d.title;
     if (d.start) $('#qa-start').value = d.start;
     if (d.due) $('#qa-due').value = d.due;
+    syncDateHints();
     pendingQa = d;
   } catch {}
 }

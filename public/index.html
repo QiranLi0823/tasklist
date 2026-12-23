@@ -115,9 +115,15 @@
     <form id="quick-add" class="quick-add" autocomplete="off">
       <span class="qa-plus" aria-hidden="true">+</span>
       <input type="text" id="qa-title" placeholder="添加任务，回车提交…" maxlength="200" required>
-      <input type="date" id="qa-start" class="qa-due" title="开始日期" aria-label="开始日期">
+      <label class="qa-date-wrap">
+        <input type="date" id="qa-start" title="开始日期" aria-label="开始日期">
+        <span class="qa-date-hint">开始日期</span>
+      </label>
       <span class="qa-range" aria-hidden="true">→</span>
-      <input type="date" id="qa-due" class="qa-due" title="截止日期" aria-label="截止日期">
+      <label class="qa-date-wrap">
+        <input type="date" id="qa-due" title="截止日期" aria-label="截止日期">
+        <span class="qa-date-hint">截止日期</span>
+      </label>
       <select id="qa-tag" title="标签"><option value="">无标签</option></select>
       <select id="qa-priority" title="优先级">
         <option value="1">P1 高</option>
