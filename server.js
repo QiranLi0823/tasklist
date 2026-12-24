@@ -32,6 +32,7 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -59,6 +60,10 @@ function ensureAdmin() {
 }
 ensureAdmin();
 const adminId = db.prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`).get().id;
+
+// 清理过期会话：sessions 表只增不删，长期运行会无限堆积
+// （expires_at 由 createSession 以 ISO 字符串写入，与 requireAuth 的比较口径一致）
+db.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(new Date().toISOString());
 
 // ═══════════ 业务表（含 user_id 迁移） ═══════════
 
@@ -142,6 +147,10 @@ db.exec(`
     db.prepare(`UPDATE exams SET user_id = ? WHERE user_id IS NULL`).run(adminId);
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_exams_user ON exams(user_id)`);
+
+  // 历史遗留：彻底删除任务后 exams.task_id 可能悬空，统一置空（幂等，每次启动校验一次）
+  db.prepare(`UPDATE exams SET task_id = NULL
+              WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT id FROM tasks)`).run();
 }
 
 // tags / options / semesters：改为按用户（重建表 + 迁移到管理员名下）
@@ -216,13 +225,21 @@ function normalizeSubtasks(raw) {
 const pad = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 function localToday() { return fmtDate(new Date()); }
-function weekRange() {
-  const now = new Date();
-  const dow = (now.getDay() + 6) % 7; // 0=周一
+function weekRange(base = localToday()) {
+  const [y, m, d] = base.split('-').map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=周一
   return {
-    start: fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow)),
-    end: fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow + 6)),
+    start: fmtDate(new Date(y, m - 1, d - dow)),
+    end: fmtDate(new Date(y, m - 1, d - dow + 6)),
   };
+}
+
+// 「今天」以客户端为准：服务器与浏览器时区不同（容器跑 UTC、用户在 UTC+8）时，
+// 08:00 前两边相差一天，会导致今日视图与逾期判定漂移。客户端传 ?today= 时优先采用。
+function resolveToday(req) {
+  const t = req.query.today;
+  if (typeof t === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  return localToday();
 }
 
 // ═══════════ 认证辅助 ═══════════
@@ -269,7 +286,8 @@ function requireAdmin(req, res, next) {
 }
 
 const app = express();
-app.use(express.json());
+// body 上限：默认 100kb 会让较大的 JSON 备份导入直接 413（导出为 2 空格缩进，体积近乎翻倍）
+app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ═══════════ 认证接口（公开） ═══════════
@@ -363,6 +381,8 @@ app.put('/api/auth/password', (req, res) => {
   if (password.length < 6 || password.length > 100) return res.status(400).json({ error: '密码需 6-100 位' });
   const salt = newSalt();
   db.prepare(`UPDATE users SET password_hash = ?, salt = ? WHERE id = ?`).run(hashPassword(password, salt), salt, req.user.id);
+  // 改密后踢掉其他设备：仅保留当前会话，该账号其余 session 全部失效
+  db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token != ?`).run(req.user.id, req.token);
   res.json({ ok: true });
 });
 
@@ -397,6 +417,8 @@ app.put('/api/admin/users/:id/password', requireAdmin, (req, res) => {
   if (password.length < 6 || password.length > 100) return res.status(400).json({ error: '密码需 6-100 位' });
   const salt = newSalt();
   db.prepare(`UPDATE users SET password_hash = ?, salt = ? WHERE id = ?`).run(hashPassword(password, salt), salt, id);
+  // 管理员代改：该账号全部会话失效，需重新登录
+  db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(id);
   res.json({ ok: true });
 });
 
@@ -421,8 +443,8 @@ app.get('/api/tasks', (req, res) => {
   const { status = 'all', tag, due, sort = 'priority', view, q } = req.query;
   const where = ['user_id = @uid'];
   const params = { uid };
-  const today = localToday();
-  const { start: wkStart, end: wkEnd } = weekRange();
+  const today = resolveToday(req);
+  const { start: wkStart, end: wkEnd } = weekRange(today);
 
   if (view === 'trash') {
     where.push('deleted_at IS NOT NULL');
@@ -440,11 +462,15 @@ app.get('/api/tasks', (req, res) => {
     } else if (view === 'done') {
       where.push('done = 1');
     } else {
-      if (status === 'active') where.push('done = 0');
+      // done 过滤统一在此下发：显式 status 优先；只带 due 筛选而未指定 status 时默认只看未完成，
+      // 与时间线节点上显示的「N 条待办」口径一致（原先 due=today/week/none 会连带返回已完成任务）
+      const wantsActive = status === 'active' || (!!due && status === 'all');
       if (status === 'done') where.push('done = 1');
+      else if (wantsActive) where.push('done = 0');
+
       if (due === 'today') { where.push('due_date = @today'); params.today = today; }
       else if (due === 'week') { where.push('due_date BETWEEN @wkStart AND @wkEnd'); params.wkStart = wkStart; params.wkEnd = wkEnd; }
-      else if (due === 'overdue') { where.push('due_date IS NOT NULL AND due_date < @today AND done = 0'); params.today = today; }
+      else if (due === 'overdue') { where.push('due_date IS NOT NULL AND due_date < @today'); params.today = today; }
       else if (due === 'none') where.push('due_date IS NULL');
       else if (/^\d{4}-\d{2}-\d{2}$/.test(due || '')) { where.push('due_date = @dueExact'); params.dueExact = due; }
     }
@@ -676,14 +702,28 @@ app.delete('/api/tasks-done', (req, res) => {
 
 // 彻底删除单条（仅限垃圾桶内）
 app.delete('/api/trash/:id', (req, res) => {
-  const info = db.prepare(`DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, req.user.id);
+  const uid = req.user.id;
+  const info = db.transaction(() => {
+    const del = db.prepare(`DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, uid);
+    // 解除考试对该任务的引用：表间无外键约束，需手动维护，否则 exams.task_id 会悬空
+    db.prepare(`UPDATE exams SET task_id = NULL WHERE user_id = ? AND task_id = ?`).run(uid, req.params.id);
+    return del;
+  })();
   if (!info.changes) return res.status(404).json({ error: '任务不在垃圾桶中' });
   res.json({ ok: true });
 });
 
 // 清空垃圾桶
 app.delete('/api/trash', (req, res) => {
-  const info = db.prepare(`DELETE FROM tasks WHERE user_id = ? AND deleted_at IS NOT NULL`).run(req.user.id);
+  const uid = req.user.id;
+  const info = db.transaction(() => {
+    const del = db.prepare(`DELETE FROM tasks WHERE user_id = ? AND deleted_at IS NOT NULL`).run(uid);
+    // 同上：清空垃圾桶后，指向这些任务的考试引用一并置空
+    db.prepare(`UPDATE exams SET task_id = NULL
+                WHERE user_id = ? AND task_id IS NOT NULL
+                  AND task_id NOT IN (SELECT id FROM tasks WHERE user_id = ?)`).run(uid, uid);
+    return del;
+  })();
   res.json({ ok: true, deleted: info.changes });
 });
 
@@ -1126,7 +1166,9 @@ app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' })
 app.use((err, req, res, next) => {
   console.error(err);
   if (res.headersSent) return next(err);
-  res.status(500).json({ error: err.message || '服务器内部错误' });
+  // 保留真实状态码（body-parser 的 413、路由抛出的 4xx 等），无则回退 500
+  const status = Number(err.status || err.statusCode) || 500;
+  res.status(status).json({ error: err.message || '服务器内部错误' });
 });
 
 const server = app.listen(PORT, () => {

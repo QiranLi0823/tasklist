@@ -1,0 +1,243 @@
+# TASKLIST 迭代路线图（ROADMAP）
+
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-24 ｜ **代码基线** `2634460`（main）+ P0 修复改动（工作区未提交）
+> 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
+
+---
+
+## 进度总览
+
+| 阶段 | 范围 | 条目 | 已完成 | 进度 | 状态 |
+|---|---|---:|---:|---:|---|
+| P0 | 缺陷修复（数据正确性） | 6 | 6 | 100% | ✅ 已完成 2026-12-24 |
+| P1 | 工程护栏 + 高杠杆改造 | 6 | 0 | 0% | ⏳ 未开始 |
+| P2 | 结构性还债 | 5 | 0 | 0% | ⏳ 未开始 |
+| P3 | 产品功能 | 7 | 0 | 0% | ⏳ 未开始 |
+
+**总体判断：** 项目已过「能用」阶段。当前最该做的不是加功能，而是先修缺陷、补测试护栏，再谈功能扩展。
+**如果只做三件事：** ~~P0 全部（1 天）~~ ✅ → 后端测试 + CI（2 天）→ `/api/bootstrap` 聚合接口（1 天）。
+
+---
+
+## 一、P0 · 缺陷修复（1 周内） ✅ 已完成 2026-12-24
+
+小成本、高确定性，且多数属于「数据会出错」而非「体验不好」。
+
+### 1.1 JSON body 上限导致大备份导入失败 `S` ✅
+
+- [x] `server.js:272` → `express.json({ limit: '10mb' })`
+- [x] 错误处理改用 `res.status(Number(err.status || err.statusCode) || 500)`，保留 413/404 等真实状态码
+
+**问题：** `express.json()` 默认 body 上限 100kb；导出用 `JSON.stringify(payload, null, 2)`（缩进使体积近乎翻倍），`data/tasks.db` 现已 90KB，数据一多导入必然 413。且错误中间件写死 500，前端只看到一句 `request entity too large` 的 500。
+
+### 1.2 前后端「今天」相差一天 `S` ✅
+
+- [x] `Dockerfile` 增加 `ENV TZ=Asia/Shanghai`；`docker-compose.yml` 增加 `TZ=${TZ:-Asia/Shanghai}`（可覆盖）
+- [x] 根治方案：`/api/tasks` 接受可选 `?today=YYYY-MM-DD`（正则校验后优先采用），`weekRange(base)` 参数化；前端 `refresh()` 始终带上浏览器日期
+
+**问题：** `localToday()` 用**服务器**时区，Docker 默认 UTC；前端 `todayStr()` 用**浏览器**时区（UTC+8）。北京时间 08:00 之前两者相差一天 → 今日视图、逾期判定、周区间（`weekRange()` vs `weekEndStr()`）全部漂移。
+**实现：** 新增 `resolveToday(req)`，`/api/tasks` 的 `today` 与周区间改由它推导；非法值（如 `?today=garbage`）自动回退服务器日期，不进 SQL 拼接。
+
+### 1.3 `exams.task_id` 悬空引用 `S` ✅（外键推迟至 2.5）
+
+- [x] `DELETE /api/trash/:id`、`DELETE /api/trash` 改为事务：删任务的同时把指向它的 `exams.task_id` 置空
+- [x] 迁移块补一条幂等清理，修掉历史遗留的悬空引用（实测清掉 2 条）
+- [ ] `exams.task_id` 加外键 `REFERENCES tasks(id) ON DELETE SET NULL` + `PRAGMA foreign_keys = ON` —— **推迟**：需重建 `exams` 表，与 2.5（重建 `tasks`）合并成一次迁移、一次备份、一次验证
+
+**问题：** 表间无外键，全靠代码维护。彻底删除任务后，考试表单仍显示「已关联任务 #123」，点「关联任务」静默无反应（`app.js` 直接 `return`）。
+
+### 1.4 改密码不踢掉其他设备 `S` ✅
+
+- [x] 自助改密：`DELETE FROM sessions WHERE user_id = ? AND token != ?` —— 保留当前设备，踢掉其他所有设备
+- [x] 管理员代改（`PUT /api/admin/users/:id/password`）：`DELETE FROM sessions WHERE user_id = ?` —— 该账号全部会话失效，需重新登录
+
+**问题：** 只更新 hash 与 salt，旧 token 在 30 天内依然有效。而改密码最常见的动机恰恰是「怀疑别人登录过」。
+
+### 1.5 「今日」计数口径不一致 `S` ✅
+
+- [x] 把 `done` 过滤从各 `due` 分支抽出、统一一处下发：显式 `status` 优先，只带 `due` 而未指定 `status` 时默认 `done = 0`
+
+**问题：** 根因比预想的小 —— `due=today` / `due=week` / `due=none` 三个分支都漏了 `done = 0`，只有 `due=overdue` 有。所以点时间线「今天」节点会把已完成任务一起返回，而节点上显示的是待办数。本次一并修掉 `due=week`、`due=none` 两个同源问题。
+
+### 1.6 `sessions` 过期行永久堆积 `S` ✅
+
+- [x] 建表块补 `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`
+- [x] `ensureAdmin()` 之后清理 `expires_at < now` 的行（`expires_at` 由 `createSession` 以 ISO 串写入，与 `requireAuth` 的比较口径一致）
+
+### 验证记录（2026-12-24）
+
+改动无法在本机直接跑（项目 `node_modules` 里是 macOS 版 better-sqlite3，Linux 沙箱加载会 `invalid ELF header`），因此把项目复制到沙箱 `/tmp` 装依赖、用**真实 `tasks.db` 的副本**起服务，测完销毁副本，未污染项目目录。
+
+| 验证项 | 结果 |
+|---|---|
+| `node --check server.js` / `public/app.js` | 通过 |
+| 200KB body 上传 | 修复前 413 → 修复后 **201**；同名再建返回 409（证明真的写进去了） |
+| 11MB body 上传 | **413**（证明 10mb 上限生效，不是无限放行） |
+| `POST {}` / `GET /api/nope` / 无 cookie | 400 / 404 / 401，状态码均真实（不再一律 500） |
+| `?today=2030-06-06` vs 不带参数 | 14 条 vs 5 条 → 参数被采用；`?today=garbage` → 5 条（回退正确） |
+| `?view=week&today=2020-01-01` vs `2020-03-01` | 1 条 vs 0 条 → 周区间随 `today` 正确推导 |
+| `due=2020-01-02` 标记完成后 | 修复前 1 条 → 修复后 **0 条**；`status=done&due=...` 仍返回 1 条 |
+| 考试关联任务被彻底删除 | `exam.task_id` → **null** |
+| 历史悬空引用 | 2 条 → **0 条** |
+| 改密后 cookie A / cookie B | 200 / **401**（当前设备保留，其他设备被踢） |
+| `sessions` 索引 | `idx_sessions_user` 已创建 |
+
+---
+
+## 二、P1 · 工程护栏 + 高杠杆改造（1–2 周）
+
+### 2.1 后端单元测试 + CI `M` ⭐ 最优先
+
+- [ ] 用 `node:test` 覆盖纯函数：`validate()`、`validateExam()`、`examTaskDue()`、`examTaskTitle()`、`semesterName()`、`semesterOverlap()`、`normalizeSubtasks()`、`addDaysSrv()`、`timeToMin()`/`minToTime()`
+- [ ] 补 API 层集成测试（注册/登录/CRUD 权限隔离：非本人任务返回 404）
+- [ ] GitHub Actions：`npm test` + lint，push 即跑
+
+**理由：** 上述函数零 mock 成本，十几个用例即可锁住核心逻辑。当前迭代速度快且无测试，回归风险完全靠手点。
+
+### 2.2 `GET /api/bootstrap` 聚合接口 `M`
+
+- [ ] 返回 `{ tasks, trash, tags, options, semesters, exams }` 单一响应
+- [ ] `app.js:112-119` 的 6 个并发请求收敛为 1 个；列表筛选/搜索改为前端本地过滤 + 专用搜索接口
+
+**理由：** 现在每次 `refresh()` 打 6 个请求，搜索框每敲一次（250ms debounce 后）也打 6 个。请求量可降约 80%，且为后续分页/实时性打基础。
+
+### 2.3 自动备份 `S`
+
+- [ ] 每日定时 `db.backup()` 或 cron 拷贝到 `data/backups/`，保留 7 天
+- [ ] 设置面板增加「备份列表 / 恢复」入口
+
+**理由：** 目前只有手点「导出 JSON」，`data/tasks.db` 一旦损坏全靠运气。
+
+### 2.4 PWA 化 `S`
+
+- [ ] `manifest.webmanifest` + 图标（沿用 `T/L` 方块视觉）
+- [ ] 极简 service worker（离线壳）
+- [ ] iOS 主屏添加体验验证（`viewport-fit=cover` 已就位）
+
+### 2.5 多标签改造 `M`（宜早不宜迟）
+
+- [ ] 新增 `task_tags(task_id, tag_name)` 关联表，按既有 `RENAME → CREATE → INSERT SELECT → DROP` 套路迁移
+- [ ] `tasks.tag` 单值 → 多值：API 契约、`/api/tags` 计数、快速录入下拉、抽屉输入、`metaHtml` 渲染同步改造
+
+**理由：** 标签库支持任意多个，但任务只能挂一个（`server.js:70`）。这个矛盾越晚改越痛。
+
+### 2.6 补 `tasks.completed_at` 字段 `S`
+
+- [ ] `ALTER TABLE tasks ADD COLUMN completed_at TEXT`，勾选完成时写入，取消完成时清空
+- [ ] 「已完成」视图按 `completed_at` 排序；设置面板可显示「本周完成 N 条」
+
+**理由：** 现在只有 `done` 和 `updated_at`，无法回答「我这周完成了什么」。
+
+### 2.7 ICS 导出 `M`
+
+- [ ] `GET /api/export.ics` 输出任务（含 `due_date`/`due_time`）与考试（含时长、地点、监考人）
+- [ ] 设置面板增加「下载日历 .ics」
+
+**理由：** 考务场景刚需，纯文本生成、零依赖。
+
+---
+
+## 三、P2 · 结构性还债（1–2 月）
+
+### 3.1 `app.js` 拆模块 `L`
+
+- [ ] 拆为 `state.js` / `api.js` / `render-list.js` / `render-calendar.js` / `render-exams.js` / `render-timeline.js` / `settings.js` / `auth.js`
+- [ ] 用原生 ES modules（`<script type="module">`），**不引入打包器**，保住「零构建」优点
+- [ ] 顺带消灭 `app.js:576` 的 `typeof settings !== 'undefined'` 兜底（函数定义在 `const settings` 之前的 TDZ 遗留问题）
+
+**理由：** 2378 行、99 个函数、125 个 `addEventListener` 全在单文件内，已开始出现顺序耦合问题。做完后所有后续迭代都会变快。
+
+### 3.2 ESLint + Prettier `S`
+
+- [ ] 引入 `.eslintrc`（`no-unused-vars`、`no-undef` 优先）+ `format` 脚本
+- [ ] 纳入 CI
+
+### 3.3 列表分页 `M`
+
+- [ ] `GET /api/tasks` 支持 `limit`/`offset`（或游标）
+- [ ] 前端配合虚拟列表或分段加载
+
+### 3.4 `sort_order` 改为留间隔索引 `M`
+
+- [ ] 新建任务用 `MAX+1000` 而非 `MAX+1`（`server.js:586`）
+- [ ] `POST /api/tasks/reorder`（`server.js:472-484`）支持单条移动，避免每次拖拽重写 N 行
+- [ ] 定期压缩重排（间隔耗尽时）
+
+### 3.5 子任务独立成表 `M`
+
+- [ ] `subtasks` JSON blob（`server.js:126`）→ `subtasks(id, task_id, text, done, sort_order)`
+- [ ] 支持跨任务查询「所有未完成子任务」与单子任务级撤销
+
+### 附：Docker 收尾 `S`
+
+- [ ] `Dockerfile` 加 `USER node`（`node:20-alpine` 当前以 root 运行）
+- [ ] `docker-compose.yml` 加 `healthcheck`（配合 `/healthz` 端点）
+
+---
+
+## 四、P3 · 产品功能（按使用场景价值排序）
+
+### 4.1 监考冲突检测 `S` ⭐ 性价比最高
+
+- [ ] `POST /api/exams`（`server.js:774-816`）检查同一时段是否已有另一场考试 → 返回 409 + 冲突详情
+- [ ] 前端弹确认「与《XXX》时间重叠，仍要保存？」，允许强制保存
+
+**理由：** 目前完全没有冲突校验，而「同一人同一时间两场考试」是考务最常见事故。成本一个查询。
+
+### 4.2 其余功能
+
+- [ ] **重复任务**：简化版 RRULE（每天 / 每周 / 每月 / 每学期），覆盖周报、月报、周期性监考
+- [ ] **提醒通道**：浏览器 Notification（PWA 化后顺手）或企业微信/钉钉 webhook，替代目前仅有的 UI 倒计时
+- [ ] **学期看板**：本学期监考总时长、各校区分布、按周统计（数据已全在，只缺视图）
+- [ ] **管理员改角色**：`PUT /api/admin/users/:id/role` 支持 promote/demote
+- [ ] **深色模式**：设置面板已有 4 个强调色，补 dark 主题不破坏「白纸黑墨」调性
+- [ ] **搜索补全**：后端搜索目前只覆盖 title/notes/tag，不含子任务；考试视图另有一套前端过滤逻辑（`app.js:1186-1194`），应统一到后端
+- [ ] **任务附件/链接字段**：`link` 字段优先，附件次之
+
+---
+
+## 五、待决策（影响后续所有工程迭代方式）
+
+> **单文件零构建 vs Vite + 组件化？**
+>
+> - **A. 继续零构建**：`app.js` 拆 ES modules，不引入打包器/框架。保住部署简单（`COPY server.js + public`）与代码可读性。
+> - **B. 转向 Vite + 组件化**：换来状态管理与组件复用，代价是构建步骤、Dockerfile 改造、心智负担上升。
+>
+> 倾向 **A**（与项目「轻依赖」取向一致），但这是项目口味问题而非技术问题，需你拍板。
+
+- [ ] 决策结果：＿＿＿＿＿＿＿（待定）
+- [ ] 决策日期：＿＿＿＿＿＿＿
+
+---
+
+## 六、已完成记录（Changelog）
+
+> 格式：`日期 | 阶段编号 | 一句话说明 | commit/PR`
+
+| 日期 | 编号 | 说明 | 参考 |
+|---|---|---|---|
+| 2026-12-24 | — | 建立本 ROADMAP，基于 `2634460` 代码基线完成全量分析 | — |
+| 2026-12-24 | P0 全部 | 六项缺陷修复完成（body 上限 / 时区 / 悬空引用 / 改密踢会话 / 计数口径 / session 清理），沙箱冒烟测试全绿 | 工作区未提交 |
+
+---
+
+## 七、如何维护本文件
+
+1. **开工前**：在对应条目下方补一行 `> 开始：YYYY-MM-DD`。
+2. **完成后**：把 `- [ ]` 改成 `- [x]`，更新「进度总览」表的已完成数与百分比，并在「已完成记录」加一行。
+3. **发现新工作**：归入对应阶段；确实不属于任何阶段的，新开 `## 五.x` 或加入「待决策」。
+4. **阶段状态标记**：⏳ 未开始 / 🔧 进行中 / ✅ 已完成 / 🚫 已取消（取消需写明原因）。
+5. **版本发布**：每累计完成一个阶段或一批 P0，打 git tag 并同步 `package.json` 版本号（当前 1.0.0，尚无 tag）。
+
+---
+
+## 附：代码规模基线（2026-12-24）
+
+| 文件 | 行数 | 备注 |
+|---|---:|---|
+| `server.js` | 1190 | 46 个路由/中间件，单文件（P0 修复 +42 行） |
+| `public/app.js` | 2379 | 99 个函数、125 个 `addEventListener`、76 处 `api()` 调用、45 处 `alert()`、45 处 `escapeHtml()` |
+| `public/index.html` | 597 | 13 个弹层/抽屉/卡片 |
+| `public/style.css` | 1368 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
+| `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
+| **合计** | **5754** | 依赖仅 `express` + `better-sqlite3` |

@@ -3,6 +3,8 @@ services:
     build: .
     container_name: tasklist
     restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}   # 容器默认 UTC，会让服务端算出的「今天」比东八区晚一天
     ports:
       - "3000:3000"   # 左边改成你想对外暴露的端口
     volumes:

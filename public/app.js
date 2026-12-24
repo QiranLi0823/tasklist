@@ -108,6 +108,7 @@ async function refresh() {
   else params.set('view', state.view);
   if (state.tag) params.set('tag', state.tag);
   params.set('sort', state.sort === 'section' ? 'priority' : state.sort);
+  params.set('today', todayStr());   // 以浏览器日期为准，避免服务器时区差异导致「今天」漂移
 
   const [tasksOpt, tags, allTasks, trashTasks, exams, semesters] = await Promise.all([
     isTrash || isExams ? Promise.resolve(null) : api('/api/tasks?' + params),

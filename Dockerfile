@@ -11,7 +11,8 @@ COPY public ./public
 
 ENV NODE_ENV=production \
     PORT=3000 \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    TZ=Asia/Shanghai
 
 VOLUME ["/app/data"]
 EXPOSE 3000
