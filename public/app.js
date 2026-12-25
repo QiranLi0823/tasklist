@@ -2019,6 +2019,7 @@ function openSettings() {
   $('#set-card').hidden = false;
   $('#set-scrim').hidden = false;
   $('#set-card-close').focus();
+  loadBackups();   // 异步填充快照列表，不阻塞面板打开
 }
 function closeSettings() {
   $('#set-card').hidden = true;
@@ -2045,6 +2046,46 @@ async function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('已导出备份 JSON');
   } catch (err) { alert('导出失败: ' + err.message); }
+}
+
+// ── 整库快照（P1.3 自动备份）：列表 / 手动备份 / 下载 / 恢复 ──
+
+async function loadBackups() {
+  try {
+    renderBackups(await api('/api/backups'));
+  } catch { /* 拉不到只空着这一栏，不影响设置面板其余部分 */ }
+}
+
+function renderBackups(list) {
+  const box = $('#backup-rows');
+  if (!box) return;
+  box.innerHTML = (list || []).map((b) => `
+    <li class="tag-row" data-name="${escapeHtml(b.name)}">
+      <span class="tag-name">${escapeHtml(b.label)}</span>
+      <span class="tag-count tabular">${(b.size / 1024).toFixed(1)} KB</span>
+      <span class="tag-row-actions">
+        <a class="txt-btn" href="/api/backups/${encodeURIComponent(b.name)}" download>下载</a>
+        <button type="button" class="txt-btn bk-restore">恢复</button>
+      </span>
+    </li>`).join('') || '<li class="tag-none">暂无快照，点「立即备份 .db」生成第一份</li>';
+}
+
+async function backupNow() {
+  try {
+    const r = await api('/api/backups', { method: 'POST' });
+    showToast(`已备份 ${r.name}`);
+    await loadBackups();
+  } catch (err) { alert('备份失败: ' + err.message); }
+}
+
+async function restoreBackup(name) {
+  if (!(await confirmCard('恢复数据', `用 ${name} 覆盖当前账号的全部数据？现有数据会先存为一份安全快照`))) return;
+  try {
+    await api(`/api/backups/${encodeURIComponent(name)}/restore`, { method: 'POST' });
+    await refresh();
+    await loadBackups();
+    showToast(`已从 ${name} 恢复`);
+  } catch (err) { alert('恢复失败: ' + err.message); }
 }
 
 $('#settings-btn').addEventListener('click', openSettings);
@@ -2083,6 +2124,13 @@ $('#set-goto-sem').addEventListener('click', () => { closeSettings(); openSemCar
 $('#set-goto-tag').addEventListener('click', () => { closeSettings(); openTagManager(); });
 $('#set-goto-opt').addEventListener('click', () => { closeSettings(); openOptManager('campus'); });
 $('#set-export').addEventListener('click', exportBackup);
+$('#set-backup-now').addEventListener('click', backupNow);
+$('#backup-rows').addEventListener('click', (e) => {
+  const btn = e.target.closest('.bk-restore');
+  if (!btn) return;
+  const row = btn.closest('.tag-row');
+  if (row && row.dataset.name) restoreBackup(row.dataset.name);
+});
 $('#set-import').addEventListener('click', () => $('#set-import-file').click());
 $('#set-import-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];

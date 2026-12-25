@@ -445,3 +445,38 @@ test('[P1.2] 聚合接口：q/tag 只筛 list，tasks 仍是全量；未登录�
 
   assert.strictEqual((await api('/api/bootstrap')).status, 401, '未登录应 401');
 });
+
+// ---------- 自动备份（P1.3） ----------
+
+test('[P1.3] 备份：手动快照 → 列表 → 下载 → 恢复当前账号数据', async () => {
+  await api('/api/tasks', { method: 'POST', body: { title: '快照里的任务', priority: 1 }, cookie: u1 });
+  const mk = await api('/api/backups', { method: 'POST', cookie: u1 });
+  assert.strictEqual(mk.status, 201);
+  assert.match(mk.data.name, /^tasks-\d{4}-\d{2}-\d{2}\.db$/, '快照名形如 tasks-YYYY-MM-DD.db');
+  assert.ok(mk.data.size > 0, '快照非空');
+
+  const list = await api('/api/backups', { cookie: u1 });
+  assert.strictEqual(list.status, 200);
+  assert.ok(list.data.some((b) => b.name === mk.data.name && b.size === mk.data.size), '列表含刚建的快照');
+
+  const dl = await api('/api/backups/' + mk.data.name, { cookie: u1 });
+  assert.strictEqual(dl.status, 200, '可下载');
+
+  // 快照之后再建一条，然后恢复 → 新那条被覆盖掉，快照里的仍在
+  await api('/api/tasks', { method: 'POST', body: { title: '快照之后的任务', priority: 2 }, cookie: u1 });
+  const rs = await api(`/api/backups/${encodeURIComponent(mk.data.name)}/restore`, { method: 'POST', cookie: u1 });
+  assert.strictEqual(rs.status, 200);
+  assert.ok(rs.data.imported.tasks >= 1, '恢复报告里应有任务数');
+  assert.notStrictEqual(rs.data.safetyBackup, mk.data.name, '留底快照是另一个文件，不会盖掉被恢复的那份');
+
+  const titles = (await listTasks(u1)).map((x) => x.title);
+  assert.ok(titles.includes('快照里的任务'), '快照里的任务应回来');
+  assert.ok(!titles.includes('快照之后的任务'), '快照之后的改动应被覆盖掉');
+});
+
+test('[P1.3] 备份接口：非法文件名 400 / 不存在 404 / 未登录 401', async () => {
+  assert.strictEqual((await api('/api/backups/..%2F..%2Fetc%2Fpasswd', { cookie: u1 })).status, 400, '路径穿越应被文件名白名单挡住');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { cookie: u1 })).status, 404, '不存在的快照');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'POST' })).status, 401, '未登录');
+  assert.strictEqual((await api('/api/backups', { cookie: u1 })).status, 200);
+});

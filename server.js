@@ -1280,13 +1280,9 @@ function importRows(table, rows, uid) {
   return n;
 }
 
-app.post('/api/import', (req, res) => {
-  const b = req.body || {};
-  const uid = req.user.id;
-  if (b.replace !== true) {
-    return res.status(400).json({ error: '需显式指定 replace:true（导入会覆盖当前全部数据）' });
-  }
-  const counts = db.transaction(() => {
+// 覆盖式写入一份载荷到该用户名下（POST /api/import 与快照恢复共用同一套逻辑）
+function importPayload(uid, b) {
+  return db.transaction(() => {
     db.prepare(`DELETE FROM tasks WHERE user_id = ?`).run(uid);
     db.prepare(`DELETE FROM exams WHERE user_id = ?`).run(uid);
     db.prepare(`DELETE FROM semesters WHERE user_id = ?`).run(uid);
@@ -1348,7 +1344,119 @@ app.post('/api/import', (req, res) => {
 
     return { tags: tn, options, semesters, tasks: taskN, exams: examN };
   })();
-  res.json({ ok: true, imported: counts });
+}
+
+app.post('/api/import', (req, res) => {
+  const b = req.body || {};
+  if (b.replace !== true) {
+    return res.status(400).json({ error: '需显式指定 replace:true（导入会覆盖当前全部数据）' });
+  }
+  res.json({ ok: true, imported: importPayload(req.user.id, b) });
+});
+
+// ═══════════ 自动备份（整库 .db 快照，区别于按用户的 JSON 导出） ═══════════
+
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const BACKUP_KEEP = Math.max(1, Number(process.env.BACKUP_KEEP) || 7);   // 保留份数
+const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS) || 6) * 3600 * 1000;
+// 文件名白名单：tasks-YYYY-MM-DD.db 或 tasks-YYYY-MM-DD-HHMMSS.db（顺带挡住路径穿越）
+const BACKUP_NAME_RE = /^tasks-(\d{4}-\d{2}-\d{2})(?:-\d{6})?\.db$/;
+
+function listBackupFiles() {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR)
+    .filter((f) => BACKUP_NAME_RE.test(f))
+    .map((f) => path.join(BACKUP_DIR, f))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+}
+
+// 生成一份整库快照。用 better-sqlite3 的 backup()（SQLite 在线备份 API）而不是 fs 拷贝：
+// WAL 模式下直接拷 .db 会漏掉 -wal 里尚未落盘的数据。
+// tag 默认是当天日期（每日快照，同名覆盖）；恢复前留底时会带上 HHMMSS 时间戳，避免盖掉当天的快照。
+async function createBackup(tag = localToday()) {
+  if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const file = path.join(BACKUP_DIR, `tasks-${tag}.db`);
+  await db.backup(file);
+  for (const stale of listBackupFiles().slice(BACKUP_KEEP)) fs.unlinkSync(stale);   // 只留最近 N 份
+  return file;
+}
+
+const stamp = () => new Date().toISOString().slice(11, 19).replace(/:/g, '');   // HHMMSS
+
+function listBackups() {
+  return listBackupFiles().map((f) => {
+    const st = fs.statSync(f);
+    const name = path.basename(f);
+    return {
+      name, date: name.slice(6, 16), label: name.replace(/^tasks-/, '').replace(/\.db$/, ''),
+      size: st.size, mtime: new Date(st.mtimeMs).toISOString(),
+    };
+  });
+}
+
+// 从 .db 快照里取出某用户的数据，组装成 importPayload 认得的载荷。
+// 兼容旧 schema：快照里没有 task_tags 表时退回读 tasks.tag。
+function payloadFromBackup(file, uid) {
+  const src = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    const tables = new Set(src.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map((r) => r.name));
+    const rows = (t) => (tables.has(t) ? src.prepare(`SELECT * FROM ${t} WHERE user_id = ?`).all(uid) : []);
+    const tagRows = tables.has('task_tags')
+      ? src.prepare(`SELECT tt.task_id AS id, tt.tag_name AS tag FROM task_tags tt
+                     JOIN tasks t ON t.id = tt.task_id WHERE t.user_id = ?`).all(uid)
+      : [];
+    const tagOf = (id) => tagRows.filter((x) => x.id === id).map((x) => x.tag);
+    const tasks = rows('tasks'), exams = rows('exams');
+    return {
+      tasks: tasks.filter((t) => !t.deleted_at).map((t) => ({ ...t, tags: tagOf(t.id) })),
+      trash: tasks.filter((t) => t.deleted_at).map((t) => ({ ...t, tags: tagOf(t.id) })),
+      exams: exams.filter((e) => !e.deleted_at),
+      examTrash: exams.filter((e) => e.deleted_at),
+      semesters: rows('semesters'),
+      tags: rows('tags').map((r) => ({ name: r.name })),
+      options: rows('options').map((r) => ({ kind: r.kind, name: r.name })),
+    };
+  } finally {
+    src.close();
+  }
+}
+
+app.get('/api/backups', (req, res) => res.json(listBackups()));
+
+// 手动备份一次（自动备份之外的兜底）
+app.post('/api/backups', async (req, res, next) => {
+  try {
+    const file = await createBackup();
+    res.status(201).json({ ok: true, name: path.basename(file), size: fs.statSync(file).size });
+  } catch (err) { next(err); }
+});
+
+// 下载快照
+app.get('/api/backups/:name', (req, res, next) => {
+  const name = String(req.params.name || '');
+  if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: '备份不存在' });
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  fs.createReadStream(file).on('error', next).pipe(res);
+});
+
+// 用快照恢复当前用户的数据：先给现有状态留一份安全快照（失败可回退），再整体覆盖。
+// 注意这是「按用户」恢复——快照是整库的，取其中属于当前用户的部分。
+app.post('/api/backups/:name/restore', async (req, res, next) => {
+  const name = String(req.params.name || '');
+  if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: '备份不存在' });
+  try {
+    const uid = req.user.id;
+    // 先读出快照内容，再给当前状态留底：留底文件名带时间戳，不会盖掉被恢复的那份
+    const payload = payloadFromBackup(file, uid);
+    const safety = await createBackup(`${localToday()}-${stamp()}`);
+    const counts = importPayload(uid, payload);
+    res.json({ ok: true, restoredFrom: name, safetyBackup: path.basename(safety), imported: counts });
+  } catch (err) { next(err); }
 });
 
 // ═══════════ 聚合接口（一次请求返回前端渲染所需的全部数据） ═══════════
@@ -1414,6 +1522,12 @@ if (require.main === module) {
   }
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+
+  // 自动备份：启动时补一份当天的，之后每 BACKUP_INTERVAL_MS 检查一次（跨天就会新建）。
+  // unref() 让定时器不阻止进程退出；失败只记日志，不能因为备份写不进去就把服务干掉。
+  const tick = () => createBackup().catch((err) => console.error('[backup] 备份失败:', err.message));
+  tick();
+  setInterval(tick, BACKUP_INTERVAL_MS).unref();
 }
 
 // 供测试与外部复用：导出 app、db 与内部工具函数（不改变原有行为）
@@ -1430,5 +1544,7 @@ module.exports = {
   normalizeTags, tagNamesOf, taskWithTags, decorateTasks,
   // 日期 / 考试 / 学期
   addDaysSrv, timeToMin, minToTime, examTaskTitle, examTaskDue,
-  semesterName, semesterOverlap, importRows,
+  semesterName, semesterOverlap, importRows, importPayload,
+  // 备份（P1.3）
+  createBackup, listBackups, payloadFromBackup, BACKUP_DIR, BACKUP_NAME_RE,
 };
