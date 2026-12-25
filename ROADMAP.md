@@ -1,6 +1,6 @@
 # TASKLIST 迭代路线图（ROADMAP）
 
-> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `89c78b6`（main）
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `5860bfd`（main）
 > 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
 
 ---
@@ -10,7 +10,7 @@
 | 阶段 | 范围 | 条目 | 已完成 | 进度 | 状态 |
 |---|---|---:|---:|---:|---|
 | P0 | 缺陷修复（数据正确性） | 6 | 6 | 100% | ✅ 已完成 2026-12-24 |
-| P1 | 工程护栏 + 高杠杆改造 | 6 | 2 | 33% | 🔧 进行中 |
+| P1 | 工程护栏 + 高杠杆改造 | 6 | 3 | 50% | 🔧 进行中 |
 | P2 | 结构性还债 | 5 | 0 | 0% | ⏳ 未开始 |
 | P3 | 产品功能 | 7 | 0 | 0% | ⏳ 未开始 |
 
@@ -42,7 +42,7 @@
 
 - [x] `DELETE /api/trash/:id`、`DELETE /api/trash` 改为事务：删任务的同时把指向它的 `exams.task_id` 置空
 - [x] 迁移块补一条幂等清理，修掉历史遗留的悬空引用（实测清掉 2 条）
-- [ ] `exams.task_id` 加外键 `REFERENCES tasks(id) ON DELETE SET NULL` + `PRAGMA foreign_keys = ON` —— **推迟**：需重建 `exams` 表，与 2.5（重建 `tasks`）合并成一次迁移、一次备份、一次验证
+- [x] `exams.task_id` 加外键 `REFERENCES tasks(id) ON DELETE SET NULL` + `PRAGMA foreign_keys = ON` —— 已于 2026-12-25 随 2.5 一并完成（两次表重建合并成一次）
 
 **问题：** 表间无外键，全靠代码维护。彻底删除任务后，考试表单仍显示「已关联任务 #123」，点「关联任务」静默无反应（`app.js` 直接 `return`）。
 
@@ -130,12 +130,21 @@
 - [ ] 极简 service worker（离线壳）
 - [ ] iOS 主屏添加体验验证（`viewport-fit=cover` 已就位）
 
-### 2.5 多标签改造 `M`（宜早不宜迟）
+### 2.5 多标签改造 `M`（宜早不宜迟） ✅ 已完成 2026-12-25
 
-- [ ] 新增 `task_tags(task_id, tag_name)` 关联表，按既有 `RENAME → CREATE → INSERT SELECT → DROP` 套路迁移
-- [ ] `tasks.tag` 单值 → 多值：API 契约、`/api/tags` 计数、快速录入下拉、抽屉输入、`metaHtml` 渲染同步改造
+- [x] 新增 `task_tags(task_id, tag_name)` 关联表，按既有 `RENAME → CREATE → INSERT SELECT → DROP` 套路迁移
+- [x] `tasks.tag` 单值 → 多值：API 契约、`/api/tags` 计数、快速录入下拉、抽屉输入、`metaHtml` 渲染同步改造
+- [x] 顺带完成 1.3 推迟的 `exams.task_id` 外键 + `PRAGMA foreign_keys = ON`（两次表重建合并成一次）
 
-**理由：** 标签库支持任意多个，但任务只能挂一个（`server.js:70`）。这个矛盾越晚改越痛。
+**实现要点：**
+- **迁移顺序是这次最容易踩坑的地方**：`ALTER TABLE RENAME` 会把指向该表的其它外键一起改名。所以 `tasks` 的重建必须早于任何引用 `tasks(id)` 的表（`task_tags`、`exams`）；而 `tasks` 重建又要往 `tags` 里补登标签名，必须晚于 `migrateUserTable('tags')`。最终两条迁移统一放到所有 `migrateUserTable` 之后，并在事务外开关 `foreign_keys`（PRAGMA 不能在事务内修改）。
+- 重建后必须手工重建索引：`DROP TABLE xxx_old` 会连带删掉挂在旧表上的 `idx_tasks_user` / `idx_exams_user`，新表要补 `CREATE INDEX`。
+- **真实库副本实测**：15 条任务、13 条标签关系（`考试` 8 + `学校` 5）无损迁移，`PRAGMA foreign_key_check` 为空，两个索引都在。
+- API 契约是破坏性变更：任务对象 `tag:"x"` → `tags:["x",…]`。`POST`/`PUT` 仍接受旧的 `tag` 字符串作为回退（导入旧备份、老客户端不至于丢标签），`normalizeTags()` 统一负责 trim / 去重 / 单条 ≤50 字 / 最多 20 个。
+- `?tag=x` 筛选改用 `EXISTS (SELECT 1 FROM task_tags …)`；搜索的标签匹配同样走子查询，因此现在能搜到任务上的**所有**标签（以前只有那一个）。
+- `/api/trash/:id`、`/api/trash` 里手写的 `UPDATE exams SET task_id = NULL` 删掉了——外键已接管，留着就是看着有用实际不干活死代码。`[P0-1.3]` 回归用例仍然通过，证明外键确实替代了原逻辑。
+- 前端：`metaHtml` 与预览 meta 渲染全部标签；抽屉标签输入改成逗号分隔（新增 `splitTagInput()`，输入框 `maxlength` 50→400）；快速录入保持单选下拉，提交时包成单元素数组——不在这次动它的 UI。
+- 结果：`npm test` **44 个用例全绿**（新增 `normalizeTags` 单测 + `[P1.5]` 多标签接口用例）。
 
 ### 2.6 补 `tasks.completed_at` 字段 `S`
 
@@ -236,6 +245,7 @@
 | 2026-12-24 | P0 全部 | 六项缺陷修复完成（body 上限 / 时区 / 悬空引用 / 改密踢会话 / 计数口径 / session 清理），沙箱冒烟测试全绿 | `a791922` |
 | 2026-12-24 | P1.1 | 后端测试 + CI：39 个用例（15 单元 + 24 接口）全绿，含 P0 回归；server.js 加 module.exports，新增 GitHub Actions 矩阵流水线 | `a4bf63e` |
 | 2026-12-25 | P1.2 | `/api/bootstrap` 聚合接口：单次请求返回 list/tasks/trash/tags/options/semesters/exams，前端 `refresh()` 请求数 6 → 1；查询逻辑抽成 `taskQuery` 等函数供两端共用；新增 3 个用例，42 个全绿 | `89c78b6` |
+| 2026-12-25 | P1.5 | 多标签改造：`tasks.tag` 单值 → `task_tags` 关联表，API 契约改为 `tags` 数组（旧 `tag` 字段仍兼容）；顺带完成 1.3 推迟的 `exams.task_id` 外键 + 全局 `foreign_keys = ON`；真实库副本实测无损迁移，44 个用例全绿 | `5860bfd` |
 
 ---
 
@@ -253,12 +263,12 @@
 
 | 文件 | 行数 | 备注 |
 |---|---:|---|
-| `server.js` | 1248 | 47 个路由/中间件，单文件（P0 修复 +42，P1.1 导出改造 +17，P1.2 聚合接口 +41） |
-| `public/app.js` | 2374 | 99 个函数、125 个 `addEventListener`、71 处 `api()` 调用（P1.2 后 -5） |
+| `server.js` | 1434 | 47 个路由/中间件，单文件（P0 +42，P1.1 导出 +17，P1.2 聚合接口 +41，P1.5 多标签 +186） |
+| `public/app.js` | 2380 | 100 个函数、125 个 `addEventListener`、71 处 `api()` 调用 |
 | `public/index.html` | 597 | 13 个弹层/抽屉/卡片 |
 | `public/style.css` | 1368 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
-| `tests/unit.test.js` | 209 | 15 个纯函数用例 |
-| `tests/api.test.js` | 419 | 27 个接口用例（含 P0 六项回归 + P1.2 三项） |
+| `tests/unit.test.js` | 225 | 16 个纯函数用例 |
+| `tests/api.test.js` | 447 | 28 个接口用例（含 P0 六项 + P1.2 三项 + P1.5 一项回归） |
 | `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **6499** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
+| **合计** | **6743** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
