@@ -2082,7 +2082,6 @@ function renderBackups(list) {
     ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${(b.size / 1024).toFixed(1)} KB${b.note ? ' · ' + escapeHtml(b.note) : ''}</option>`).join('')
     : '<option value="">暂无快照，点「立即备份 .db」生成第一份</option>';
   sel.disabled = !backupList.length;
-  $('#backup-open').disabled = !backupList.length;
   // 尽量保持原选中项，否则选最新的一份
   if (!backupList.some((b) => b.name === backupSel)) backupSel = backupList.length ? backupList[0].name : '';
   sel.value = backupSel;
@@ -2236,7 +2235,6 @@ $('#set-goto-opt').addEventListener('click', () => { closeSettings(); openOptMan
 $('#set-export').addEventListener('click', exportBackup);
 $('#set-backup-now').addEventListener('click', backupNow);
 $('#backup-select').addEventListener('change', (e) => selectBackup(e.target.value));
-$('#backup-open').addEventListener('click', openSnapCard);
 $('#snap-close').addEventListener('click', closeSnapCard);
 $('#snap-save').addEventListener('click', saveBackupNote);
 // 回车即保存（和「改完就走」的直觉一致）
