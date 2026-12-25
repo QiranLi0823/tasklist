@@ -1,6 +1,6 @@
 # TASKLIST 迭代路线图（ROADMAP）
 
-> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `70beeaf`（main）
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `cfb740b`（main）
 > 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
 
 ---
@@ -257,7 +257,7 @@
 | 2026-12-25 | 附加 | 设置面板标签化：8 个纵向分组收进 5 个标签页（外观/默认值/考试/数据/账号），「关于」改为常驻页脚；27 个 `#set-*` id 全部原样保留，既有绑定零改动；新增 `tests/dom.test.js` 静态校验 app.js 引用的 195 个 id 均存在于 index.html，用例 46 → 50 | `9a74e8f` |
 | 2026-12-25 | 附加 | 快照改造：命名精确到秒（同秒冲突加 `-N`，日期与时间统一取本地时钟）、`meta.json` 存备注 + `PUT`/`DELETE` 接口、前端 N 行列表改为下拉选择；新增「备注与删除」用例，50 → 51 | `6424e04` |
 | 2026-12-25 | 附加 | 快照改为「下拉选中 → 弹出详情浮层」：数据页只留立即备份 + 下拉，备注/下载/恢复/删除收进 `.snap-card` 浮层；删除按钮改红底红边 `.btn-danger`；随后去掉多余的「查看」按钮 | `4dfecf2`→`dc30d01` |
-| 2026-12-25 | 附加 | 自定义下拉控件 `public/select.js`：替换系统渲染的 select（直角 + 1px 细线 + 自绘箭头 + 硬阴影弹层），原生 select 保留在 DOM 内仅隐藏，`.value` 与 change 监听器行为不变；弹层挂 body 用 fixed 定位避开 overflow 裁切；修复 `XSel.refresh` 未导出导致整页「加载失败」（`e04a901`，51 → 52）；修复 `.xsel` 容器宽度塌成 shrink-to-fit 使下拉变成随文字变窄的小块（`70beeaf`，按类名一一对应原宽度） | `0edceb4`→`70beeaf` |
+| 2026-12-25 | 附加 | 自定义下拉控件 `public/select.js`：替换系统渲染的 select（直角 + 1px 细线 + 自绘箭头 + 硬阴影弹层），原生 select 保留在 DOM 内仅隐藏，`.value` 与 change 监听器行为不变；弹层挂 body 用 fixed 定位避开 overflow 裁切；修复 `XSel.refresh` 未导出（`e04a901`）、`.xsel` 宽度塌陷（`70beeaf`）、`setValue` 缺失与失效的 MutationObserver（`cfb740b`，另用 jsdom 跑通 8 项行为验证） | `0edceb4`→`cfb740b` |
 ---
 
 ## 七、如何维护本文件
@@ -276,7 +276,7 @@
 |---|---:|---|
 | `server.js` | 1652 | 53 个路由/中间件，单文件（P0 +42，P1.1 +17，P1.2 +41，P1.5 +186，P1.3 备份 +116，快照备注/删除 +102） |
 | `public/app.js` | 2561 | 112 个函数、136 个 `addEventListener`、75 处 `api()` 调用 |
-| `public/select.js` | 173 | 自定义下拉组件 `XSel.enhance()`：包装原生 select，弹层挂 body 用 fixed 定位 |
+| `public/select.js` | 185 | 自定义下拉组件 `XSel.enhance/refresh/close/setValue`：包装原生 select，弹层挂 body 用 fixed 定位 |
 | `public/index.html` | 634 | 14 个弹层/抽屉/卡片（含快照详情浮层 `.snap-card`） |
 | `public/style.css` | 1533 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
 | `tests/unit.test.js` | 225 | 16 个纯函数用例 |
@@ -284,4 +284,4 @@
 | `tests/dom.test.js` | 89 | 5 个前端 DOM 一致性用例（id 唯一性 / 选择器可达 / 标签与面板配对 / XSel 导出完整性） |
 | `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **7642** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
+| **合计** | **7654** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
