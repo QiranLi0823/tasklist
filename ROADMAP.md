@@ -1,6 +1,6 @@
 # TASKLIST 迭代路线图（ROADMAP）
 
-> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `f937946`（main）
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `9a74e8f`（main）
 > 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
 
 ---
@@ -254,6 +254,7 @@
 | 2026-12-25 | P1.2 | `/api/bootstrap` 聚合接口：单次请求返回 list/tasks/trash/tags/options/semesters/exams，前端 `refresh()` 请求数 6 → 1；查询逻辑抽成 `taskQuery` 等函数供两端共用；新增 3 个用例，42 个全绿 | `89c78b6` |
 | 2026-12-25 | P1.5 | 多标签改造：`tasks.tag` 单值 → `task_tags` 关联表，API 契约改为 `tags` 数组（旧 `tag` 字段仍兼容）；顺带完成 1.3 推迟的 `exams.task_id` 外键 + 全局 `foreign_keys = ON`；真实库副本实测无损迁移，44 个用例全绿 | `5860bfd` |
 | 2026-12-25 | P1.3 | 自动备份：`db.backup()` 每日整库快照存 `data/backups/`（保留 7 份）+ 备份增删查下载接口 + 设置面板快照区块；恢复复用 `importPayload`，按当前账号覆盖并先留底 | `f937946` |
+| 2026-12-25 | 附加 | 设置面板标签化：8 个纵向分组收进 5 个标签页（外观/默认值/考试/数据/账号），「关于」改为常驻页脚；27 个 `#set-*` id 全部原样保留，既有绑定零改动；新增 `tests/dom.test.js` 静态校验 app.js 引用的 195 个 id 均存在于 index.html，用例 46 → 50 | `9a74e8f` |
 
 ---
 
@@ -272,11 +273,12 @@
 | 文件 | 行数 | 备注 |
 |---|---:|---|
 | `server.js` | 1550 | 51 个路由/中间件，单文件（P0 +42，P1.1 +17，P1.2 +41，P1.5 +186，P1.3 备份 +116） |
-| `public/app.js` | 2428 | 104 个函数、127 个 `addEventListener`、74 处 `api()` 调用 |
-| `public/index.html` | 606 | 13 个弹层/抽屉/卡片（含新增的设置面板快照区块） |
-| `public/style.css` | 1368 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
+| `public/app.js` | 2457 | 105 个函数、129 个 `addEventListener`、74 处 `api()` 调用 |
+| `public/index.html` | 614 | 13 个弹层/抽屉/卡片；设置卡片改为标签页结构（含快照区块） |
+| `public/style.css` | 1404 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
 | `tests/unit.test.js` | 225 | 16 个纯函数用例 |
 | `tests/api.test.js` | 482 | 30 个接口用例（含 P0 六项 + P1.2 三项 + P1.5 一项 + P1.3 两项回归） |
+| `tests/dom.test.js` | 76 | 4 个前端 DOM 一致性用例（id 唯一性 / 选择器可达 / 标签与面板配对） |
 | `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **6969** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
+| **合计** | **7118** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
