@@ -10,12 +10,12 @@
 | 阶段 | 范围 | 条目 | 已完成 | 进度 | 状态 |
 |---|---|---:|---:|---:|---|
 | P0 | 缺陷修复（数据正确性） | 6 | 6 | 100% | ✅ 已完成 2026-12-24 |
-| P1 | 工程护栏 + 高杠杆改造 | 6 | 0 | 0% | ⏳ 未开始 |
+| P1 | 工程护栏 + 高杠杆改造 | 6 | 1 | 17% | 🔧 进行中 |
 | P2 | 结构性还债 | 5 | 0 | 0% | ⏳ 未开始 |
 | P3 | 产品功能 | 7 | 0 | 0% | ⏳ 未开始 |
 
 **总体判断：** 项目已过「能用」阶段。当前最该做的不是加功能，而是先修缺陷、补测试护栏，再谈功能扩展。
-**如果只做三件事：** ~~P0 全部（1 天）~~ ✅ → 后端测试 + CI（2 天）→ `/api/bootstrap` 聚合接口（1 天）。
+**如果只做三件事：** ~~P0 全部（1 天）~~ ✅ → ~~后端测试 + CI（2 天）~~ ✅ → `/api/bootstrap` 聚合接口（1 天）。
 
 ---
 
@@ -86,11 +86,20 @@
 
 ## 二、P1 · 工程护栏 + 高杠杆改造（1–2 周）
 
-### 2.1 后端单元测试 + CI `M` ⭐ 最优先
+### 2.1 后端单元测试 + CI `M` ⭐ 最优先 ✅ 已完成 2026-12-24
 
-- [ ] 用 `node:test` 覆盖纯函数：`validate()`、`validateExam()`、`examTaskDue()`、`examTaskTitle()`、`semesterName()`、`semesterOverlap()`、`normalizeSubtasks()`、`addDaysSrv()`、`timeToMin()`/`minToTime()`
-- [ ] 补 API 层集成测试（注册/登录/CRUD 权限隔离：非本人任务返回 404）
-- [ ] GitHub Actions：`npm test` + lint，push 即跑
+- [x] 用 `node:test` 覆盖纯函数：`validate()`、`validateExam()`、`examTaskDue()`、`examTaskTitle()`、`semesterName()`、`semesterOverlap()`、`normalizeSubtasks()`、`addDaysSrv()`、`timeToMin()`/`minToTime()`、`weekRange()`、`resolveToday()`、`hashPassword()`、`validTagName()`、`publicUser()`、`parseCookies()`、字段白名单常量
+- [x] API 层集成测试：注册/登录/登出、管理员权限、任务与考试的 CRUD、软删除与恢复、手动排序、搜索转义、标签/字典/学期、导入覆盖、管理员删账号
+- [x] P0 六项修复全部钉成回归用例（`[P0-1.1]`~`[P0-1.5]` 命名的 5 个用例）
+- [x] `package.json` 加 `test` 脚本；`.github/workflows/ci.yml` 在 push/PR 跑 `npm ci` + `npm test`（Node 20.x / 22.x 矩阵）
+- [ ] ESLint 纳入 CI —— 归入 2.2 一起做
+
+**实现要点：**
+- `server.js` 末尾加 `module.exports`（导出 `app`、`db` 与全部工具函数），并把 `app.listen` 包进 `if (require.main === module)` —— `npm start` 行为不变，测试可 `require` 而不占端口。
+- 测试用 `process.env.DATA_DIR = fs.mkdtempSync(...)` 指向临时库，**不碰真实 `data/tasks.db`**；服务用 `app.listen(0)` 抢随机端口，无 supertest 依赖。
+- 结果：**39 个用例全绿**（`tests/unit.test.js` 15 个 + `tests/api.test.js` 24 个）。
+- 踩坑：`node --test tests/` 与 `node --test tests` 在 Node 22 下会把目录当模块报 `MODULE_NOT_FOUND`，脚本改用 `node --test tests/*.test.js`。
+- 顺带修掉一处：`resolveToday` 原来直接取 `req.query.today`，`req.query` 为 undefined 时会抛错，改为 `(req.query || {}).today`。
 
 **理由：** 上述函数零 mock 成本，十几个用例即可锁住核心逻辑。当前迭代速度快且无测试，回归风险完全靠手点。
 
@@ -217,7 +226,8 @@
 | 日期 | 编号 | 说明 | 参考 |
 |---|---|---|---|
 | 2026-12-24 | — | 建立本 ROADMAP，基于 `2634460` 代码基线完成全量分析 | — |
-| 2026-12-24 | P0 全部 | 六项缺陷修复完成（body 上限 / 时区 / 悬空引用 / 改密踢会话 / 计数口径 / session 清理），沙箱冒烟测试全绿 | 工作区未提交 |
+| 2026-12-24 | P0 全部 | 六项缺陷修复完成（body 上限 / 时区 / 悬空引用 / 改密踢会话 / 计数口径 / session 清理），沙箱冒烟测试全绿 | `a791922` |
+| 2026-12-24 | P1.1 | 后端测试 + CI：39 个用例（15 单元 + 24 接口）全绿，含 P0 回归；server.js 加 module.exports，新增 GitHub Actions 矩阵流水线 | 待提交 |
 
 ---
 
@@ -235,9 +245,12 @@
 
 | 文件 | 行数 | 备注 |
 |---|---:|---|
-| `server.js` | 1190 | 46 个路由/中间件，单文件（P0 修复 +42 行） |
+| `server.js` | 1207 | 46 个路由/中间件，单文件（P0 修复 +42 行，P1.1 导出改造 +17 行） |
 | `public/app.js` | 2379 | 99 个函数、125 个 `addEventListener`、76 处 `api()` 调用、45 处 `alert()`、45 处 `escapeHtml()` |
 | `public/index.html` | 597 | 13 个弹层/抽屉/卡片 |
 | `public/style.css` | 1368 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
+| `tests/unit.test.js` | 209 | 15 个纯函数用例 |
+| `tests/api.test.js` | 379 | 24 个接口用例（含 P0 六项回归） |
+| `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **5754** | 依赖仅 `express` + `better-sqlite3` |
+| **合计** | **6410** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |

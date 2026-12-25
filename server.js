@@ -237,7 +237,7 @@ function weekRange(base = localToday()) {
 // 「今天」以客户端为准：服务器与浏览器时区不同（容器跑 UTC、用户在 UTC+8）时，
 // 08:00 前两边相差一天，会导致今日视图与逾期判定漂移。客户端传 ?today= 时优先采用。
 function resolveToday(req) {
-  const t = req.query.today;
+  const t = (req.query || {}).today;
   if (typeof t === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
   return localToday();
 }
@@ -1171,20 +1171,37 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: err.message || '服务器内部错误' });
 });
 
-const server = app.listen(PORT, () => {
-  console.log(`Tasklist running at http://localhost:${PORT} (data: ${DATA_DIR})`);
-});
-server.on('error', (err) => {
-  console.error(`启动失败（端口 ${PORT}）:`, err.message);
-  process.exit(1);
-});
+// 仅在直接 `node server.js` 时监听端口；被 require（如测试）时只导出 app，不占端口
+let server = null;
+if (require.main === module) {
+  server = app.listen(PORT, () => {
+    console.log(`Tasklist running at http://localhost:${PORT} (data: ${DATA_DIR})`);
+  });
+  server.on('error', (err) => {
+    console.error(`启动失败（端口 ${PORT}）:`, err.message);
+    process.exit(1);
+  });
 
-// 优雅关闭：checkpoint 并关闭数据库，避免 -wal 文件持续增长
-function shutdown() {
-  try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
-  try { server.close(); } catch {}
-  try { db.close(); } catch {}
-  process.exit(0);
+  // 优雅关闭：checkpoint 并关闭数据库，避免 -wal 文件持续增长
+  function shutdown() {
+    try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    try { server.close(); } catch {}
+    try { db.close(); } catch {}
+    process.exit(0);
+  }
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+
+// 供测试与外部复用：导出 app、db 与内部工具函数（不改变原有行为）
+module.exports = {
+  app, db,
+  // 认证 / 基础工具
+  hashPassword, newSalt, verifyPassword, sessionExpiry, parseCookies, publicUser,
+  pad, fmtDate, localToday, weekRange, resolveToday, normalizeSubtasks,
+  // 校验与字段白名单
+  validate, EDITABLE_FIELDS, validateExam, EXAM_FIELDS, validTagName,
+  // 日期 / 考试 / 学期
+  addDaysSrv, timeToMin, minToTime, examTaskTitle, examTaskDue,
+  semesterName, semesterOverlap, importRows,
+};
