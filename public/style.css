@@ -52,6 +52,68 @@ input, select, textarea {
   transition: border-color 120ms ease;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--signal); }
+
+/* ── 自定义下拉（public/select.js 生成）：把系统渲染的 select 换成直角 + 细线 + 自绘箭头 ── */
+/* 未被 JS 升级的 select 也先去掉系统外观，避免半新半旧 */
+select:not(.xsel-native) {
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23767676' stroke-width='1.3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 11px 7px;
+  padding-right: 26px;
+}
+.xsel { position: relative; display: inline-block; vertical-align: top; }
+.xsel > select.xsel-native {
+  position: absolute !important; width: 1px; height: 1px;
+  margin: 0; padding: 0; border: 0; opacity: 0; pointer-events: none;
+}
+.xsel-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; min-height: 36px; padding: 6px 10px 6px 11px;
+  background: var(--paper); border: 1px solid var(--rule); color: var(--ink);
+  font: inherit; font-size: 12.5px; letter-spacing: .01em; text-align: left;
+  cursor: pointer; transition: border-color 100ms ease;
+}
+.xsel-btn .xsel-val {
+  flex: 1 1 auto; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.xsel-btn .xsel-chev { flex: 0 0 11px; width: 11px; height: 7px; color: var(--faint); transition: color 100ms ease, transform 140ms ease; }
+.xsel:hover .xsel-btn:not(.is-disabled) { border-color: #CFCFCF; }
+.xsel.is-open .xsel-btn { border-color: var(--ink); }
+.xsel.is-open .xsel-btn .xsel-chev { color: var(--ink); transform: rotate(180deg); }
+.xsel-btn.is-disabled { background: var(--wash); color: var(--faint); cursor: default; }
+.xsel-btn.is-disabled .xsel-chev { color: #C6C6C6; }
+/* 弹层：挂到 body 上 fixed 定位，防止被 .tag-card / .sidebar 这类 overflow 容器裁掉 */
+.xsel-list {
+  display: none; position: fixed; z-index: 420;
+  background: var(--paper); border: 1px solid var(--ink);
+  box-shadow: 5px 5px 0 rgba(0, 0, 0, .07);
+  padding: 3px 0; max-height: 214px; overflow-y: auto; scrollbar-width: thin;
+}
+.xsel.is-open .xsel-list { display: block; }
+.xsel-opt {
+  display: flex; align-items: center; gap: 8px; min-height: 31px; padding: 0 12px 0 9px;
+  font-size: 12.5px; color: var(--gray); white-space: nowrap; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.xsel-opt .xsel-mark { flex: 0 0 11px; width: 11px; font-size: 10px; line-height: 1; color: var(--signal); opacity: 0; }
+.xsel-opt:hover { background: var(--wash); color: var(--ink); }
+.xsel-opt.is-sel { color: var(--signal); font-weight: 600; }
+.xsel-opt.is-sel .xsel-mark { opacity: 1; }
+.xsel-opt.is-sel:hover { color: var(--ink); }
+.xsel-opt[data-d] { color: #B4B4B4; cursor: default; }
+.xsel-opt[data-d]:hover { background: none; }
+/* 让 .xsel 在既有布局里 behave 得像原来的 select：
+   继承 select 的宽度类（.set-ctl / .bk-select / .sort-select 等），
+   并抵消 `select { width: 100% }` 带来的撑满行为 */
+.xsel:has(> .set-ctl), .xsel:has(> .bk-select) { display: block; width: auto; }
+.xsel:has(> .bk-select) { flex: 1 1 auto; min-width: 0; }
+.xsel > select.sm ~ .xsel-btn, .xsel.xsel-sm .xsel-btn { min-height: 30px; padding: 3px 9px 3px 9px; font-size: 12px; }
+.xsel.xsel-sm .xsel-list { max-height: 178px; }
+.xsel.xsel-sm .xsel-opt { min-height: 27px; font-size: 12px; }
 input::placeholder, textarea::placeholder { color: var(--faint); }
 
 /* ═══════════ 骨架：左侧栏 + 主刊区 ═══════════ */

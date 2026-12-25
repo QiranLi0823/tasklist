@@ -157,6 +157,7 @@ async function refresh() {
   }
 
   savePrefs();
+  if (window.XSel) XSel.enhance(document);   // 本轮重写了 options / 新渲染了 select，同步自定义下拉外观
   if (state.layout === 'calendar') await renderCalendar(allTasks);
 }
 
@@ -1232,6 +1233,7 @@ function renderExams() {
   html += `<div class="list-tail"><button type="button" id="exam-trash-toggle" class="txt-btn boxed">考试垃圾桶 EXAM TRASH</button></div>
     <ul id="exam-trash-list" class="task-rows" hidden></ul>`;
   $('#exams-view').innerHTML = html;
+  if (window.XSel) XSel.enhance($('#exams-view'));
 }
 
 let examTrashCache = {};
@@ -2500,6 +2502,7 @@ $('#admin-user-rows').addEventListener('click', async (e) => {
 function init() {
   loadPrefs();
   loadSettings();
+  if (window.XSel) XSel.enhance(document);   // 静态 select 先升级，动态渲染的由 afterRender 补
   checkAuth().then((user) => {
     if (!user) { showAuthScreen(); return; }
     currentUser = user;
