@@ -48,10 +48,13 @@
     openBox = null;
   }
 
-  // 依据原生 select 重建选项与显示值
-  function sync(box) {
-    var sel = box.querySelector('select');
-    var btn = box.querySelector('.xsel-btn');
+  // 依据原生 select 重建选项与显示值。
+  // 入参既可以是包装好的 .xsel 容器，也可以是原生 <select> 本身（后者更常用：
+  // 业务代码手里拿的是 select，改完 options 直接 XSel.refresh(sel) 即可）。
+  function sync(target) {
+    var sel = target && target.tagName === 'SELECT' ? target : (target && target.querySelector('select'));
+    var box = sel && sel.closest('.xsel');
+    var btn = box && box.querySelector('.xsel-btn');
     if (!sel || !btn) return;
     var opts = Array.prototype.map.call(sel.options, function (o) {
       return { v: o.value, t: o.textContent.trim(), d: o.disabled };
@@ -96,6 +99,7 @@
 
   function enhanceOne(sel) {
     if (sel.dataset.xselDone === '1') return;
+    if (sel.tagName !== 'SELECT') return;
     sel.dataset.xselDone = '1';
     var box = document.createElement('span');
     // 尺寸类（select.sm / .set-ctl）与宽度类（select.set-ctl 的固定宽）都转交给 .xsel 承担
@@ -131,6 +135,15 @@
     sync(box);
   }
 
+  // 升级单个 select；已经是 .xsel-native 的直接返回它的容器（这样 refresh 与 enhance 可共用入口）
+  function ensure(target) {
+    if (!target) return null;
+    if (target.classList && target.classList.contains('xsel')) return target;
+    if (target.tagName !== 'SELECT') return null;
+    if (target.dataset.xselDone !== '1') enhanceOne(target);
+    return target.closest('.xsel');
+  }
+
   function enhance(root) {
     var scope = root || document;
     Array.prototype.forEach.call(scope.querySelectorAll('select:not(.xsel-native)'), enhanceOne);
@@ -141,6 +154,13 @@
     });
   }
 
+  // 业务代码改完 options 后调用：XSel.refresh(sel) 或 XSel.refresh('.xsel 容器')
+  function refresh(target) {
+    if (typeof target === 'string') target = document.querySelector(target);
+    var box = ensure(target);
+    if (box) sync(box);
+  }
+
   document.addEventListener('click', closeOpen);
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && openBox) { var b = openBox; closeOpen(); b.querySelector('.xsel-btn').focus(); }
@@ -149,5 +169,5 @@
   // 弹层是 fixed 定位，宿主容器滚动时直接收起，避免浮层与控件脱开
   global.addEventListener('scroll', closeOpen, true);
 
-  global.XSel = { enhance: enhance };
+  global.XSel = { enhance: enhance, refresh: refresh, close: closeOpen };
 })(window);
