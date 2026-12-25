@@ -74,3 +74,16 @@ test('设置面板默认只展开第一个标签，其余面板带 hidden', () =
     '可见面板必须正好是 aria-selected="true" 的那个标签对应的面板');
   assert.strictEqual(hiddenPanels.length, 4, '其余 4 个面板都应带 hidden');
 });
+
+// 这次的教训：app.js 调了 XSel.refresh(sel)，但 select.js 只导出了 enhance，
+// 结果整页报「加载失败: XSel.refresh is not a function」。同类问题（调了没导出的方法）在这里拦住。
+test('app.js 用到的 XSel 方法都在 select.js 的导出列表里', () => {
+  const selectJs = fs.readFileSync(path.join(PUBLIC_DIR, 'select.js'), 'utf8');
+  const exported = /global\.XSel\s*=\s*\{([^}]*)\}/.exec(selectJs);
+  assert.ok(exported, 'select.js 应导出 global.XSel = { ... }');
+  const names = new Set([...exported[1].matchAll(/(\w+)\s*:/g)].map((m) => m[1]));
+  const used = [...new Set([...appJs.matchAll(/XSel\.(\w+)/g)].map((m) => m[1]))];
+  const missing = used.filter((u) => !names.has(u)).sort();
+  assert.deepStrictEqual(missing, [],
+    `app.js 调用了未导出的 XSel 方法: ${missing.join(', ')}（已导出: ${[...names].join(', ')}）`);
+});
