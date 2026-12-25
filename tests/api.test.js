@@ -13,7 +13,7 @@ const path = require('node:path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tasklist-api-'));
 process.env.ADMIN_PASSWORD = 'test-admin-pw';
 
-const { app } = require('../server.js');
+const { app, backupLabel: backupLabelOf } = require('../server.js');
 
 let server;
 let BASE;
@@ -450,14 +450,18 @@ test('[P1.2] 聚合接口：q/tag 只筛 list，tasks 仍是全量；未登录�
 
 test('[P1.3] 备份：手动快照 → 列表 → 下载 → 恢复当前账号数据', async () => {
   await api('/api/tasks', { method: 'POST', body: { title: '快照里的任务', priority: 1 }, cookie: u1 });
-  const mk = await api('/api/backups', { method: 'POST', cookie: u1 });
+  const mk = await api('/api/backups', { method: 'POST', body: { note: '  期末考前留底  ' }, cookie: u1 });
   assert.strictEqual(mk.status, 201);
-  assert.match(mk.data.name, /^tasks-\d{4}-\d{2}-\d{2}\.db$/, '快照名形如 tasks-YYYY-MM-DD.db');
+  assert.match(mk.data.name, /^tasks-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d{1,3})?\.db$/, '快照名精确到秒 tasks-YYYY-MM-DD-HHMMSS.db');
   assert.ok(mk.data.size > 0, '快照非空');
+  assert.strictEqual(mk.data.note, '期末考前留底', '建快照时可写备注，前后空白应被裁掉');
+  assert.strictEqual(mk.data.label, backupLabelOf(mk.data.name), 'label 由文件名派生（2026-12-25 14:30:21）');
 
   const list = await api('/api/backups', { cookie: u1 });
   assert.strictEqual(list.status, 200);
-  assert.ok(list.data.some((b) => b.name === mk.data.name && b.size === mk.data.size), '列表含刚建的快照');
+  const row = list.data.find((b) => b.name === mk.data.name);
+  assert.ok(row && row.size === mk.data.size, '列表含刚建的快照');
+  assert.strictEqual(row.note, '期末考前留底', '列表里应带出备注');
 
   const dl = await api('/api/backups/' + mk.data.name, { cookie: u1 });
   assert.strictEqual(dl.status, 200, '可下载');
@@ -479,4 +483,43 @@ test('[P1.3] 备份接口：非法文件名 400 / 不存在 404 / 未登录 401'
   assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { cookie: u1 })).status, 404, '不存在的快照');
   assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'POST' })).status, 401, '未登录');
   assert.strictEqual((await api('/api/backups', { cookie: u1 })).status, 200);
+  // 新增的 PUT / DELETE 同样要过文件名白名单与存在性检查
+  assert.strictEqual((await api('/api/backups/..%2Fsecret', { method: 'PUT', body: { note: 'x' }, cookie: u1 })).status, 400, 'PUT 路径穿越');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'PUT', body: { note: 'x' }, cookie: u1 })).status, 404, 'PUT 不存在的快照');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'DELETE', cookie: u1 })).status, 404, 'DELETE 不存在的快照');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'PUT', body: { note: 'x' } })).status, 401, 'PUT 未登录');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'DELETE' })).status, 401, 'DELETE 未登录');
+});
+
+test('[P1.3] 备注与删除：改备注 / 清空备注 / 超长 400 / 类型错 400 / 删除后从列表消失', async () => {
+  const mk = await api('/api/backups', { method: 'POST', cookie: u1 });
+  assert.strictEqual(mk.status, 201);
+  const url = `/api/backups/${encodeURIComponent(mk.data.name)}`;
+  // 单条 GET 返回的是 .db 文件流，取备注一律走列表接口
+  const noteOf = async () => {
+    const l = await api('/api/backups', { cookie: u1 });
+    const hit = l.data.find((b) => b.name === mk.data.name);
+    return hit ? hit.note : null;
+  };
+
+  assert.strictEqual(mk.data.note, '', '不带 note 时默认为空');
+  const put = await api(url, { method: 'PUT', body: { note: '改考前的最后一版' }, cookie: u1 });
+  assert.strictEqual(put.status, 200);
+  assert.strictEqual(put.data.note, '改考前的最后一版', 'PUT 应回写并回显');
+  assert.strictEqual(await noteOf(), '改考前的最后一版', '列表应带出备注');
+
+  const long = await api(url, { method: 'PUT', body: { note: 'x'.repeat(201) }, cookie: u1 });
+  assert.strictEqual(long.status, 400, '超过 200 字应 400');
+  assert.strictEqual((await api(url, { method: 'PUT', body: { note: 42 }, cookie: u1 })).status, 400, 'note 非字符串应 400');
+  assert.strictEqual(await noteOf(), '改考前的最后一版', '失败的 PUT 不应改动原值');
+
+  const cleared = await api(url, { method: 'PUT', body: { note: '   ' }, cookie: u1 });
+  assert.strictEqual(cleared.status, 200);
+  assert.strictEqual(cleared.data.note, '', '全空白视为清空');
+  assert.strictEqual(await noteOf(), '', '清空后列表里也应为空');
+
+  const del = await api(url, { method: 'DELETE', cookie: u1 });
+  assert.strictEqual(del.status, 200);
+  assert.ok(!(await api('/api/backups', { cookie: u1 })).data.some((b) => b.name === mk.data.name), '删除后不应再出现在列表');
+  assert.strictEqual((await api(url, { cookie: u1 })).status, 404, '删除后不可再下载');
 });

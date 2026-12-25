@@ -2061,7 +2061,10 @@ async function exportBackup() {
   } catch (err) { alert('导出失败: ' + err.message); }
 }
 
-// ── 整库快照（P1.3 自动备份）：列表 / 手动备份 / 下载 / 恢复 ──
+// ── 整库快照（P1.3 自动备份）：下拉选择 / 手动备份 / 备注 / 下载 / 恢复 / 删除 ──
+
+let backupList = [];          // 最近一次拉到的快照列表（按 mtime 倒序）
+let backupSel = '';           // 当前选中的快照文件名
 
 async function loadBackups() {
   try {
@@ -2070,17 +2073,38 @@ async function loadBackups() {
 }
 
 function renderBackups(list) {
-  const box = $('#backup-rows');
-  if (!box) return;
-  box.innerHTML = (list || []).map((b) => `
-    <li class="tag-row" data-name="${escapeHtml(b.name)}">
-      <span class="tag-name">${escapeHtml(b.label)}</span>
-      <span class="tag-count tabular">${(b.size / 1024).toFixed(1)} KB</span>
-      <span class="tag-row-actions">
-        <a class="txt-btn" href="/api/backups/${encodeURIComponent(b.name)}" download>下载</a>
-        <button type="button" class="txt-btn bk-restore">恢复</button>
-      </span>
-    </li>`).join('') || '<li class="tag-none">暂无快照，点「立即备份 .db」生成第一份</li>';
+  backupList = Array.isArray(list) ? list : [];
+  const sel = $('#backup-select');
+  if (!sel) return;
+  sel.innerHTML = backupList.length
+    ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${(b.size / 1024).toFixed(1)} KB</option>`).join('')
+    : '<option value="">暂无快照，点「立即备份 .db」生成第一份</option>';
+  sel.disabled = !backupList.length;
+  // 尽量保持原选中项，否则选最新的一份
+  if (!backupList.some((b) => b.name === backupSel)) backupSel = backupList.length ? backupList[0].name : '';
+  sel.value = backupSel;
+  renderBackupDetail();
+}
+
+function currentBackup() {
+  return backupList.find((b) => b.name === backupSel) || null;
+}
+
+function renderBackupDetail() {
+  const box = $('#backup-detail');
+  const b = currentBackup();
+  box.hidden = !b;
+  if (!b) return;
+  $('#backup-meta').innerHTML = `<b>${escapeHtml(b.label)}</b> · ${(b.size / 1024).toFixed(1)} KB`
+    + (b.note ? ` · 备注：${escapeHtml(b.note)}` : '');
+  const note = $('#backup-note');
+  if (document.activeElement !== note) note.value = b.note || '';
+  $('#backup-download').href = `/api/backups/${encodeURIComponent(b.name)}`;
+}
+
+function selectBackup(name) {
+  backupSel = String(name || '');
+  renderBackupDetail();
 }
 
 async function backupNow() {
@@ -2088,17 +2112,52 @@ async function backupNow() {
     const r = await api('/api/backups', { method: 'POST' });
     showToast(`已备份 ${r.name}`);
     await loadBackups();
+    selectBackup(r.name);
+    const note = $('#backup-note');
+    if (note) note.focus();   // 新快照通常紧接着要写备注，直接把光标递过去
   } catch (err) { alert('备份失败: ' + err.message); }
 }
 
-async function restoreBackup(name) {
-  if (!(await confirmCard('恢复数据', `用 ${name} 覆盖当前账号的全部数据？现有数据会先存为一份安全快照`))) return;
+async function saveBackupNote() {
+  const b = currentBackup();
+  if (!b) return;
+  const v = $('#backup-note').value.trim();
+  if (v === (b.note || '')) return;
   try {
-    await api(`/api/backups/${encodeURIComponent(name)}/restore`, { method: 'POST' });
+    const r = await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'PUT', body: JSON.stringify({ note: v }) });
+    b.note = r.note;
+    renderBackupDetail();
+    showToast('备注已保存');
+  } catch (err) { alert('保存备注失败: ' + err.message); }
+}
+
+async function deleteBackup() {
+  const b = currentBackup();
+  if (!b) return;
+  if (!(await confirmCard('删除快照', `删除 ${b.label} 这份快照？\n\n快照文件不在数据库里，删掉后无法通过「恢复」找回。`))) return;
+  try {
+    await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'DELETE' });
+    showToast(`已删除 ${b.label}`);
+    await loadBackups();
+  } catch (err) { alert('删除失败: ' + err.message); }
+}
+
+async function restoreBackup(name) {
+  const target = name || backupSel;
+  if (!target) return;
+  if (!(await confirmCard('恢复数据', `用 ${backupLabelOf(target)} 覆盖当前账号的全部数据？现有数据会先存为一份安全快照`))) return;
+  try {
+    await api(`/api/backups/${encodeURIComponent(target)}/restore`, { method: 'POST' });
     await refresh();
     await loadBackups();
-    showToast(`已从 ${name} 恢复`);
+    showToast(`已从 ${backupLabelOf(target)} 恢复`);
   } catch (err) { alert('恢复失败: ' + err.message); }
+}
+
+// 下拉里显示的是「2026-12-25 14:30:21」这类展示名，弹确认框时优先用它
+function backupLabelOf(name) {
+  const hit = backupList.find((b) => b.name === name);
+  return hit ? hit.label : name;
 }
 
 $('#settings-btn').addEventListener('click', openSettings);
@@ -2154,12 +2213,15 @@ $('#set-goto-tag').addEventListener('click', () => { closeSettings(); openTagMan
 $('#set-goto-opt').addEventListener('click', () => { closeSettings(); openOptManager('campus'); });
 $('#set-export').addEventListener('click', exportBackup);
 $('#set-backup-now').addEventListener('click', backupNow);
-$('#backup-rows').addEventListener('click', (e) => {
-  const btn = e.target.closest('.bk-restore');
-  if (!btn) return;
-  const row = btn.closest('.tag-row');
-  if (row && row.dataset.name) restoreBackup(row.dataset.name);
+$('#backup-select').addEventListener('change', (e) => selectBackup(e.target.value));
+$('#backup-note-save').addEventListener('click', saveBackupNote);
+// 回车即保存，失焦也保存（和输入框改备注的常见直觉一致）
+$('#backup-note').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); saveBackupNote(); }
 });
+$('#backup-note').addEventListener('blur', saveBackupNote);
+$('#backup-restore').addEventListener('click', () => restoreBackup());
+$('#backup-delete').addEventListener('click', deleteBackup);
 $('#set-import').addEventListener('click', () => $('#set-import-file').click());
 $('#set-import-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];

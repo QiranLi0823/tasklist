@@ -503,11 +503,23 @@
       </div>
       <div class="tag-card-hint">导入会用备份【覆盖当前全部数据】，建议先导出留底</div>
       <div class="set-sec-title set-sec-title--sub">SNAPSHOTS <i>/ 自动备份</i></div>
-      <div class="set-links">
+      <div class="bk-bar">
         <button type="button" class="btn-line" id="set-backup-now">立即备份 .db</button>
+        <select class="bk-select" id="backup-select" aria-label="选择快照"></select>
       </div>
-      <ul id="backup-rows" class="tag-rows"></ul>
-      <div class="tag-card-hint">每天自动整库快照并保留 7 天；「恢复」只覆盖当前账号的数据，并会先给现有数据留一份安全快照</div>
+      <div class="bk-detail" id="backup-detail" hidden>
+        <div class="bk-meta tabular" id="backup-meta"></div>
+        <div class="bk-note-row">
+          <input type="text" id="backup-note" maxlength="200" placeholder="给这份快照写个备注（可选）">
+          <button type="button" class="txt-btn" id="backup-note-save">保存备注</button>
+        </div>
+        <div class="set-links">
+          <a class="btn-line" id="backup-download" href="#" download>下载</a>
+          <button type="button" class="btn-line" id="backup-restore">恢复</button>
+          <button type="button" class="btn-line danger" id="backup-delete">删除</button>
+        </div>
+      </div>
+      <div class="tag-card-hint">每 6 小时整库快照并保留 7 份；「恢复」只覆盖当前账号的数据，并会先给现有数据留一份安全快照</div>
     </section>
 
     <!-- 账号 -->

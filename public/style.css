@@ -350,6 +350,25 @@ input[type="number"].set-ctl { width: 100px; padding: 7px 9px; font-size: 12.5px
 .set-foot .txt-btn { color: var(--signal); flex: 0 0 auto; }
 .set-foot .txt-btn:hover { color: var(--ink); }
 
+/* 快照选择器：N 份快照收进一个下拉，选中后才展开下载/恢复/删除 */
+.bk-bar { display: flex; align-items: center; gap: 8px; }
+.bk-bar .btn-line { flex: 0 0 auto; }
+.bk-select {
+  flex: 1 1 auto; min-width: 0;
+  height: 36px; padding: 0 9px;
+  border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
+  font: inherit; font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.bk-select:disabled { color: var(--faint); background: var(--wash); }
+.bk-detail { display: flex; flex-direction: column; gap: 10px; padding-left: 2px; }
+.bk-meta { font-size: 11.5px; color: var(--gray); letter-spacing: .04em; }
+.bk-meta b { color: var(--ink); font-weight: 700; }
+.bk-note-row { display: flex; align-items: center; gap: 8px; }
+.bk-note-row input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; padding: 7px 9px; }
+.bk-note-row .txt-btn { flex: 0 0 auto; color: var(--signal); }
+.bk-note-row .txt-btn:hover { color: var(--ink); }
+
 /* 紧凑密度 */
 body.density-compact { font-size: 13px; }
 body.density-compact .row { padding-top: 7px; padding-bottom: 7px; }

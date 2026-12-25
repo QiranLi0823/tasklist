@@ -1359,8 +1359,18 @@ app.post('/api/import', (req, res) => {
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const BACKUP_KEEP = Math.max(1, Number(process.env.BACKUP_KEEP) || 7);   // 保留份数
 const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS) || 6) * 3600 * 1000;
-// 文件名白名单：tasks-YYYY-MM-DD.db 或 tasks-YYYY-MM-DD-HHMMSS.db（顺带挡住路径穿越）
-const BACKUP_NAME_RE = /^tasks-(\d{4}-\d{2}-\d{2})(?:-\d{6})?\.db$/;
+// 文件名白名单：tasks-YYYY-MM-DD.db（旧格式）、tasks-YYYY-MM-DD-HHMMSS.db、
+// tasks-YYYY-MM-DD-HHMMSS-N.db（同一秒内多份时的去重后缀）——顺带挡住路径穿越
+const BACKUP_NAME_RE = /^tasks-(\d{4}-\d{2}-\d{2})(?:-(\d{6}))?(?:-(\d{1,3}))?\.db$/;
+const BACKUP_NOTE_MAX = 200;                       // 备注长度上限
+const BACKUP_META = path.join(BACKUP_DIR, 'meta.json');   // 备注存侧车文件，不进库（快照本身是库的副本）
+
+// 快照名后缀：YYYY-MM-DD-HHMMSS，日期与时间都取同一个本地时钟
+// （原先 date 用本地、时间用 toISOString 的 UTC，在 UTC+8 的凌晨会拼出前一天的日期）
+function backupStamp(d = new Date()) {
+  const t = [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('');
+  return `${fmtDate(d)}-${t}`;
+}
 
 function listBackupFiles() {
   if (!fs.existsSync(BACKUP_DIR)) return [];
@@ -1370,26 +1380,73 @@ function listBackupFiles() {
     .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
 }
 
+// 备注读写：{ "tasks-2026-12-25-143021.db": "期末考前留底" }；文件损坏或缺失一律当空处理
+function readBackupMeta() {
+  try {
+    const j = JSON.parse(fs.readFileSync(BACKUP_META, 'utf8'));
+    return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
+  } catch { return {}; }
+}
+function writeBackupMeta(meta) {
+  fs.writeFileSync(BACKUP_META, JSON.stringify(meta, null, 2) + '\n');
+}
+// 写入/清空某份快照的备注，返回落库后的值
+function setBackupNote(name, note) {
+  const meta = readBackupMeta();
+  const v = String(note === undefined || note === null ? '' : note).trim().slice(0, BACKUP_NOTE_MAX);
+  if (v) meta[name] = v; else delete meta[name];
+  writeBackupMeta(meta);
+  return v;
+}
+
+// 同一秒内连续备份两次（例如恢复前留底正好撞上刚生成的快照）时追加 -2/-3，避免盖掉旧文件
+function uniqueBackupName(base) {
+  if (!fs.existsSync(path.join(BACKUP_DIR, `${base}.db`))) return `${base}.db`;
+  for (let n = 2; n < 1000; n++) {
+    if (!fs.existsSync(path.join(BACKUP_DIR, `${base}-${n}.db`))) return `${base}-${n}.db`;
+  }
+  return `${base}-${Date.now()}.db`;
+}
+
 // 生成一份整库快照。用 better-sqlite3 的 backup()（SQLite 在线备份 API）而不是 fs 拷贝：
 // WAL 模式下直接拷 .db 会漏掉 -wal 里尚未落盘的数据。
-// tag 默认是当天日期（每日快照，同名覆盖）；恢复前留底时会带上 HHMMSS 时间戳，避免盖掉当天的快照。
-async function createBackup(tag = localToday()) {
+// tag 默认精确到秒（tasks-今天-此刻），所以每次手动备份都是独立一份，不会盖掉当天的快照。
+async function createBackup(tag) {
   if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  const file = path.join(BACKUP_DIR, `tasks-${tag}.db`);
+  const raw = String(tag === undefined || tag === null ? '' : tag).trim() || backupStamp();
+  const base = /^tasks-/.test(raw) ? raw : `tasks-${raw}`;   // 兼容传 'tasks-...' 或只传 '2026-12-25-143021'
+  const name = uniqueBackupName(base);
+  const file = path.join(BACKUP_DIR, name);
   await db.backup(file);
-  for (const stale of listBackupFiles().slice(BACKUP_KEEP)) fs.unlinkSync(stale);   // 只留最近 N 份
+  // 只留最近 N 份，并同步清掉被删快照的备注
+  const meta = readBackupMeta();
+  let pruned = false;
+  for (const stale of listBackupFiles().slice(BACKUP_KEEP)) {
+    fs.unlinkSync(stale);
+    if (Object.prototype.hasOwnProperty.call(meta, path.basename(stale))) { delete meta[path.basename(stale)]; pruned = true; }
+  }
+  if (pruned) writeBackupMeta(meta);
   return file;
 }
 
-const stamp = () => new Date().toISOString().slice(11, 19).replace(/:/g, '');   // HHMMSS
+// 展示名：2026-12-25 14:30:21（旧格式无时间段时只显示日期；带 -N 后缀的标成 #N）
+function backupLabel(name) {
+  const m = BACKUP_NAME_RE.exec(name);
+  if (!m) return name.replace(/^tasks-/, '').replace(/\.db$/, '');
+  const [, date, hhmmss, seq] = m;
+  const t = hhmmss ? ` ${hhmmss.slice(0, 2)}:${hhmmss.slice(2, 4)}:${hhmmss.slice(4, 6)}` : '';
+  return `${date}${t}${seq ? ` #${seq}` : ''}`;
+}
 
 function listBackups() {
+  const meta = readBackupMeta();
   return listBackupFiles().map((f) => {
     const st = fs.statSync(f);
     const name = path.basename(f);
     return {
-      name, date: name.slice(6, 16), label: name.replace(/^tasks-/, '').replace(/\.db$/, ''),
+      name, date: name.slice(6, 16), label: backupLabel(name),
       size: st.size, mtime: new Date(st.mtimeMs).toISOString(),
+      note: typeof meta[name] === 'string' ? meta[name] : '',
     };
   });
 }
@@ -1423,11 +1480,22 @@ function payloadFromBackup(file, uid) {
 
 app.get('/api/backups', (req, res) => res.json(listBackups()));
 
-// 手动备份一次（自动备份之外的兜底）
+// 手动备份一次（自动备份之外的兜底）；可带 note 给这份快照写备注
 app.post('/api/backups', async (req, res, next) => {
   try {
+    const body = req.body || {};
+    if (body.note !== undefined && typeof body.note !== 'string') {
+      return res.status(400).json({ error: 'note 须为字符串' });
+    }
+    if (typeof body.note === 'string' && body.note.trim().length > BACKUP_NOTE_MAX) {
+      return res.status(400).json({ error: `备注过长（最多 ${BACKUP_NOTE_MAX} 字）` });
+    }
     const file = await createBackup();
-    res.status(201).json({ ok: true, name: path.basename(file), size: fs.statSync(file).size });
+    const name = path.basename(file);
+    const note = setBackupNote(name, body.note || '');
+    const info = listBackups().find((b) => b.name === name);
+    if (!info) return res.status(500).json({ error: '备份创建后未能列出的异常状态' });
+    res.status(201).json({ ok: true, ...info, note });
   } catch (err) { next(err); }
 });
 
@@ -1442,6 +1510,38 @@ app.get('/api/backups/:name', (req, res, next) => {
   fs.createReadStream(file).on('error', next).pipe(res);
 });
 
+// 改备注
+app.put('/api/backups/:name', (req, res, next) => {
+  const name = String(req.params.name || '');
+  if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: '备份不存在' });
+  try {
+    const body = req.body || {};
+    if (body.note !== undefined && typeof body.note !== 'string') {
+      return res.status(400).json({ error: 'note 须为字符串' });
+    }
+    if (typeof body.note === 'string' && body.note.trim().length > BACKUP_NOTE_MAX) {
+      return res.status(400).json({ error: `备注过长（最多 ${BACKUP_NOTE_MAX} 字）` });
+    }
+    res.json({ ok: true, name, note: setBackupNote(name, body.note) });
+  } catch (err) { next(err); }
+});
+
+// 删除某份快照（不可撤销；备份目录不在库里，恢复也救不回被删的快照文件）
+app.delete('/api/backups/:name', (req, res, next) => {
+  const name = String(req.params.name || '');
+  if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: '备份不存在' });
+  try {
+    fs.unlinkSync(file);
+    const meta = readBackupMeta();
+    if (Object.prototype.hasOwnProperty.call(meta, name)) { delete meta[name]; writeBackupMeta(meta); }
+    res.json({ ok: true, name });
+  } catch (err) { next(err); }
+});
+
 // 用快照恢复当前用户的数据：先给现有状态留一份安全快照（失败可回退），再整体覆盖。
 // 注意这是「按用户」恢复——快照是整库的，取其中属于当前用户的部分。
 app.post('/api/backups/:name/restore', async (req, res, next) => {
@@ -1451,9 +1551,9 @@ app.post('/api/backups/:name/restore', async (req, res, next) => {
   if (!fs.existsSync(file)) return res.status(404).json({ error: '备份不存在' });
   try {
     const uid = req.user.id;
-    // 先读出快照内容，再给当前状态留底：留底文件名带时间戳，不会盖掉被恢复的那份
+    // 先读出快照内容，再给当前状态留底：留底名带秒级时间戳，不会盖掉被恢复的那份
     const payload = payloadFromBackup(file, uid);
-    const safety = await createBackup(`${localToday()}-${stamp()}`);
+    const safety = await createBackup();
     const counts = importPayload(uid, payload);
     res.json({ ok: true, restoredFrom: name, safetyBackup: path.basename(safety), imported: counts });
   } catch (err) { next(err); }
@@ -1523,7 +1623,8 @@ if (require.main === module) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // 自动备份：启动时补一份当天的，之后每 BACKUP_INTERVAL_MS 检查一次（跨天就会新建）。
+  // 自动备份：启动时补一份，之后每 BACKUP_INTERVAL_MS 一次（默认 6 小时，跨天自然新建）。
+  // 快照名精确到秒，所以每次 tick 都是独立一份，靠 BACKUP_KEEP 滚动保留最近 N 份。
   // unref() 让定时器不阻止进程退出；失败只记日志，不能因为备份写不进去就把服务干掉。
   const tick = () => createBackup().catch((err) => console.error('[backup] 备份失败:', err.message));
   tick();
@@ -1547,4 +1648,5 @@ module.exports = {
   semesterName, semesterOverlap, importRows, importPayload,
   // 备份（P1.3）
   createBackup, listBackups, payloadFromBackup, BACKUP_DIR, BACKUP_NAME_RE,
+  BACKUP_NOTE_MAX, readBackupMeta, setBackupNote, backupLabel, backupStamp,
 };
