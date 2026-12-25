@@ -1,6 +1,6 @@
 # TASKLIST 迭代路线图（ROADMAP）
 
-> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `dc30d01`（main）
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `0edceb4`（main）
 > 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
 
 ---
@@ -256,7 +256,8 @@
 | 2026-12-25 | P1.3 | 自动备份：`db.backup()` 每日整库快照存 `data/backups/`（保留 7 份）+ 备份增删查下载接口 + 设置面板快照区块；恢复复用 `importPayload`，按当前账号覆盖并先留底 | `f937946` |
 | 2026-12-25 | 附加 | 设置面板标签化：8 个纵向分组收进 5 个标签页（外观/默认值/考试/数据/账号），「关于」改为常驻页脚；27 个 `#set-*` id 全部原样保留，既有绑定零改动；新增 `tests/dom.test.js` 静态校验 app.js 引用的 195 个 id 均存在于 index.html，用例 46 → 50 | `9a74e8f` |
 | 2026-12-25 | 附加 | 快照改造：命名精确到秒（同秒冲突加 `-N`，日期与时间统一取本地时钟）、`meta.json` 存备注 + `PUT`/`DELETE` 接口、前端 N 行列表改为下拉选择；新增「备注与删除」用例，50 → 51 | `6424e04` |
-| 2026-12-25 | 附加 | 快照改为「下拉选中 → 弹出详情浮层」：数据页只留立即备份 + 下拉，备注/下载/恢复/删除收进 `.snap-card` 浮层；删除按钮改红底红边 `.btn-danger`，与蓝色文字按钮区分；随后去掉多余的「查看」按钮（下拉 change 已足够） | `4dfecf2`→`dc30d01` |
+| 2026-12-25 | 附加 | 快照改为「下拉选中 → 弹出详情浮层」：数据页只留立即备份 + 下拉，备注/下载/恢复/删除收进 `.snap-card` 浮层；删除按钮改红底红边 `.btn-danger`；随后去掉多余的「查看」按钮 | `4dfecf2`→`dc30d01` |
+| 2026-12-25 | 附加 | 自定义下拉控件 `public/select.js`：替换系统渲染的 select（直角 + 1px 细线 + 自绘箭头 + 硬阴影弹层），原生 select 保留在 DOM 内仅隐藏，`.value` 与 change 监听器行为不变；弹层挂 body 用 fixed 定位避开 overflow 裁切 | `0edceb4` |
 ---
 
 ## 七、如何维护本文件
@@ -274,12 +275,13 @@
 | 文件 | 行数 | 备注 |
 |---|---:|---|
 | `server.js` | 1652 | 53 个路由/中间件，单文件（P0 +42，P1.1 +17，P1.2 +41，P1.5 +186，P1.3 备份 +116，快照备注/删除 +102） |
-| `public/app.js` | 2548 | 112 个函数、136 个 `addEventListener`、75 处 `api()` 调用 |
-| `public/index.html` | 633 | 14 个弹层/抽屉/卡片（新增快照详情浮层 `.snap-card`） |
-| `public/style.css` | 1456 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
+| `public/app.js` | 2549 | 112 个函数、136 个 `addEventListener`、75 处 `api()` 调用 |
+| `public/select.js` | 153 | 自定义下拉组件 `XSel.enhance()`：包装原生 select，弹层挂 body 用 fixed 定位 |
+| `public/index.html` | 634 | 14 个弹层/抽屉/卡片（含快照详情浮层 `.snap-card`） |
+| `public/style.css` | 1518 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
 | `tests/unit.test.js` | 225 | 16 个纯函数用例 |
 | `tests/api.test.js` | 525 | 31 个接口用例（含 P0 六项 + P1.2 三项 + P1.5 一项 + P1.3 三项回归） |
 | `tests/dom.test.js` | 76 | 4 个前端 DOM 一致性用例（id 唯一性 / 选择器可达 / 标签与面板配对） |
 | `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **7438** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
+| **合计** | **7596** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
