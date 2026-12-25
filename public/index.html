@@ -474,6 +474,9 @@
       <label class="set-row"><span class="set-label">撤销提示时长 UNDO</span>
         <select class="set-ctl" id="set-undo"><option value="3000">3 秒</option><option value="5000">5 秒</option><option value="8000">8 秒</option></select>
       </label>
+      <label class="set-row" for="set-warn-past"><span class="set-label">逾期提醒 WARN</span>
+        <span class="set-ctl"><input type="checkbox" id="set-warn-past" style="width:auto"></span>
+      </label>
     </section>
 
     <!-- 考试：含学期设置入口（原 DATA 组，服务于考试模块） -->
@@ -494,20 +497,22 @@
     <!-- 数据：JSON 导入导出 + 自动备份快照 -->
     <section class="set-panel" data-set-panel="data" role="tabpanel" hidden>
       <div class="set-sec-title">DATA <i>/ 数据</i></div>
-      <div class="set-links">
-        <button type="button" class="btn-line" id="set-goto-tag">标签管理</button>
-        <button type="button" class="btn-line" id="set-goto-opt">校区/院系字典</button>
-        <button type="button" class="btn-line" id="set-export">导出备份 JSON</button>
-        <button type="button" class="btn-line danger" id="set-import">导入恢复 JSON</button>
+      <div class="set-links set-links--grid">
+        <button type="button" class="btn-line" id="set-goto-tag">标签管理 TAGS</button>
+        <button type="button" class="btn-line" id="set-goto-opt">字典 OPTIONS</button>
+        <button type="button" class="btn-line" id="set-export">导出 JSON EXPORT</button>
+        <button type="button" class="btn-line danger" id="set-import">导入 JSON IMPORT</button>
         <input type="file" id="set-import-file" accept="application/json,.json" hidden>
       </div>
       <div class="tag-card-hint">导入会用备份【覆盖当前全部数据】，建议先导出留底</div>
-      <div class="set-sec-title set-sec-title--sub">SNAPSHOTS <i>/ 自动备份</i></div>
-      <div class="bk-bar">
-        <button type="button" class="btn-line" id="set-backup-now">立即备份 .db</button>
-        <select class="bk-select" id="backup-select" aria-label="选择快照"></select>
+      <div id="set-snap-block" hidden>
+        <div class="set-sec-title set-sec-title--sub">SNAPSHOTS <i>/ 自动备份</i></div>
+        <div class="bk-bar">
+          <button type="button" class="btn-line" id="set-backup-now">立即备份 .db</button>
+          <select class="bk-select" id="backup-select" aria-label="选择快照"></select>
+        </div>
+        <div class="tag-card-hint">每天 02:00 自动备份，自动快照保留最近 30 份；手动备份不自动删除。从下拉里选一份即可编辑备注、下载、恢复或删除</div>
       </div>
-      <div class="tag-card-hint">每 6 小时整库快照并保留 7 份；从下拉里选一份即可编辑备注、下载、恢复或删除</div>
     </section>
 
     <!-- 账号 -->
@@ -525,7 +530,10 @@
 
     <!-- 关于：原独立一节，改为常驻页脚，任何标签下可见 -->
     <div class="set-foot">
-      <span>数据存于本机 <code>data/tasks.db</code> · 支持登录/注册 · v1.0.0 · 偏好仅存于此浏览器</span>
+      <div class="set-foot-txt">
+        <span class="ver"><i class="ver-tag">BETA</i>0.2.0</span>
+        <span class="set-foot-sub">偏好仅存于此浏览器 · 每日 02:00 自动备份</span>
+      </div>
       <button type="button" class="txt-btn" id="set-reset">重置所有偏好</button>
     </div>
   </div>
@@ -604,6 +612,23 @@
     <button type="button" class="btn-line" id="confirm-cancel">取消</button>
     <button type="button" class="btn-solid danger" id="confirm-ok">确认</button>
   </div>
+</div>
+
+<!-- ═══════════ 逾期录入确认卡（快速录入填了过去的截止日期时弹出） ═══════════ -->
+<div class="tag-scrim" id="kidding-scrim" hidden></div>
+<div class="tag-card narrow" id="kidding-card" hidden role="dialog" aria-modal="true" aria-labelledby="kidding-title">
+  <div class="tag-card-head">
+    <strong id="kidding-title">OVERDUE <i>/ 逾期录入</i></strong>
+    <button type="button" class="icon-btn" id="kidding-x" aria-label="关闭">✕</button>
+  </div>
+  <p class="kidding-q">ARE KIDDING?</p>
+  <p class="kidding-text" id="kidding-text"></p>
+  <div class="kidding-actions">
+    <button type="button" class="btn-solid sm" id="kidding-move">改到今天</button>
+    <button type="button" class="kidding-keep" id="kidding-keep">仍然创建</button>
+    <button type="button" class="txt-btn" id="kidding-never">酸辣</button>
+  </div>
+  <label class="kidding-mute" for="kidding-mute"><input type="checkbox" id="kidding-mute">以后别问了</label>
 </div>
 
 <!-- ═══════════ 修改密码卡片 ═══════════ -->

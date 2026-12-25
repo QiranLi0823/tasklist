@@ -75,6 +75,11 @@ select:not(.xsel-native) {
 .xsel {
   position: relative; display: block;
   width: 100%; min-width: 0; vertical-align: top;
+  /* .xsel 只是布局壳子，绘制一律由 .xsel-btn 负责。select.js 会把 select 的类名复制到这个壳子上
+     （为了让 .set-ctl{flex-shrink:0} 这类布局规则继续生效），于是「裸类」写法的外观规则
+     （如 .sort-select{border:1px} / .bk-select{border:1px}）会连壳子一起画出来，
+     和 .xsel-btn 自己的边框叠成双框。这里统一抹掉壳子的绘制属性，防止再漏。 */
+  border: 0 !important; background: none !important; padding: 0 !important;
 }
 .xsel > .xsel-btn {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -98,8 +103,8 @@ select:not(.xsel-native) {
 .xsel:has(> select.set-ctl) { width: 148px; }
 .xsel:has(> select.sm), .xsel.xsel-sm { width: auto; }
 .xsel:has(> select.sm) > .xsel-btn, .xsel.xsel-sm > .xsel-btn { min-height: 30px; padding: 3px 9px 3px 9px; font-size: 12px; }
-.xsel.xsel-sm .xsel-list { max-height: 178px; }
-.xsel.xsel-sm .xsel-opt { min-height: 27px; font-size: 12px; }
+.xsel-list.xsel-sm { max-height: 178px; }
+.xsel-list.xsel-sm .xsel-opt { min-height: 27px; font-size: 12px; }
 .xsel:has(> select.sort-select) { width: auto; min-width: 118px; }
 .xsel:has(> select.sort-select) > .xsel-btn { min-height: 28px; padding: 2px 8px 2px 8px; font-size: 11.5px; }
 /* flex 容器里的 select（.bk-select 是 flex:1）：容器同样参与伸缩，不写死宽度 */
@@ -108,14 +113,25 @@ select:not(.xsel-native) {
 /* 栅格/网格单元内的 select（.fld 等）：撑满单元格 */
 .fld > .xsel, .fld-with-btn > .xsel { width: 100%; }
 .fld-with-btn > .xsel { flex: 1 1 auto; }
-/* 弹层：挂到 body 上 fixed 定位，防止被 .tag-card / .sidebar 这类 overflow 容器裁掉 */
+/* 快速录入栏里的 select（#qa-tag / #qa-priority 没有类名，上面所有宽度类都匹配不到）：
+   原样式是「无边框 + 左侧分隔线 + 随内容变宽」的栏内分段，只留 .xsel{width:100%}
+   会让它按 100% 参与伸缩、把标题输入框挤没，所以宽度转 auto 并把分段外观搬给 .xsel-btn */
+.quick-add > .xsel { width: auto; }
+.quick-add > .xsel > .xsel-btn {
+  height: 100%; min-height: 0; padding: 0 10px; font-size: 12px; color: var(--gray);
+  background: var(--paper); border: none; border-left: 1px solid var(--rule); border-radius: 0;
+}
+.quick-add > .xsel > .xsel-btn:hover:not(.is-disabled) { border-left-color: #CFCFCF; }
+/* 弹层：全局单例（#xsel-float），由 select.js 常驻在 body 上，fixed 定位。
+   不能留在 .xsel 内部：.tag-card 带 transform，会成为 fixed 后代的包含块，
+   把视口坐标当成卡片内偏移，弹层会被摆到卡片外并被 overflow 裁掉。 */
 .xsel-list {
   display: none; position: fixed; z-index: 420;
   background: var(--paper); border: 1px solid var(--ink);
   box-shadow: 5px 5px 0 rgba(0, 0, 0, .07);
   padding: 3px 0; max-height: 214px; overflow-y: auto; scrollbar-width: thin;
 }
-.xsel.is-open .xsel-list { display: block; }
+.xsel-list.is-open { display: block; }
 .xsel-opt {
   display: flex; align-items: center; gap: 8px; min-height: 31px; padding: 0 12px 0 9px;
   font-size: 12.5px; color: var(--gray); white-space: nowrap; cursor: pointer;
@@ -415,15 +431,27 @@ input[type="number"].set-ctl { width: 100px; padding: 7px 9px; font-size: 12.5px
 .accent-dot.active { border-color: var(--ink); }
 .set-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .set-links .btn-line { padding: 8px 14px; font-size: 11px; letter-spacing: .08em; }
-.set-about { font-size: 11px; color: var(--faint); line-height: 1.8; }
-.set-about code { background: var(--wash); padding: 1px 5px; font-size: 11px; }
+/* 数据标签页专用：flex-wrap 按内容宽排布，三个窄的挤成一行、第四个「导入」单独掉到
+   第二行，右边留一大块空白。改成等宽 2×2 网格后四格对齐，行高不变。
+   只加修饰类、不动 .set-links 本身：考试标签页里 .set-links 只有一个按钮，
+   变网格会被拉成半宽，账号标签页是 4~5 个，先不跟着改。 */
+.set-links--grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 /* 常驻页脚：原「关于」一节压缩成一行，任何标签下都可见 */
 .set-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   border-top: 1px solid var(--rule); padding-top: 12px;
   font-size: 11px; color: var(--faint); line-height: 1.6;
 }
-.set-foot code { background: var(--wash); padding: 1px 5px; font-size: 11px; }
+/* 左侧文案两行：第一行版本（BETA 徽标 + 等宽数字），第二行补充说明。
+   原 `.set-foot code` 规则随「数据存于 data/tasks.db」一起删掉了——全文件已无 <code>。 */
+.set-foot-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.set-foot .ver { color: var(--ink); letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.set-foot .ver-tag {
+  display: inline-block; margin-right: 5px; padding: 0 4px;
+  border: 1px solid var(--signal); color: var(--signal);
+  font-style: normal; font-size: 9px; letter-spacing: .14em; vertical-align: 1px;
+}
+.set-foot-sub { font-size: 10px; letter-spacing: .06em; color: var(--faint); }
 .set-foot .txt-btn { color: var(--signal); flex: 0 0 auto; }
 .set-foot .txt-btn:hover { color: var(--ink); }
 
@@ -987,6 +1015,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 }
 .gantt-bar:hover { background: var(--signal-tint); }
 .gantt-bar.p1 { border-left-color: var(--signal); }
+.gantt-bar.p2 { border-left-color: var(--ink); }   /* 原来只有 p1/p3，P2 的甘特条没有优先级色带 */
 .gantt-bar.p3 { border-left-color: var(--faint); }
 .gantt-bar.done { color: var(--faint); text-decoration: line-through; opacity: .45; }
 #cal-gantt-toggle.active { background: var(--signal); border-color: var(--signal); color: var(--paper); }
@@ -1289,7 +1318,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   font-size: 12.5px;
   letter-spacing: .04em;
   display: flex; align-items: center; gap: 16px;
-  z-index: 300;
+  z-index: 1200;   /* 必须高于 #confirm-card(400) 与 .auth-screen(1000)，否则弹窗打开时的 toast 会被压在下面 */
   max-width: calc(100vw - 32px);
   animation: toast-in 160ms ease;
 }
@@ -1334,6 +1363,35 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 #confirm-scrim, #pwd-scrim { z-index: 390; }
 #confirm-card, #pwd-card { z-index: 400; }
 
+/* ═══════════ 逾期录入确认卡：快速录入填了过去的截止日期时弹（ARE KIDDING?） ═══════════ */
+#kidding-scrim { z-index: 390; }
+#kidding-card { z-index: 400; }
+.kidding-q {
+  margin: 20px 0 12px;
+  font-size: 36px; font-weight: 800; letter-spacing: -.01em; line-height: 1.05;
+  color: var(--ink);
+}
+.kidding-text { margin: 0 0 18px; font-size: 13px; line-height: 1.8; color: #333333; }
+.kidding-text em { font-style: normal; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.kidding-actions { display: flex; align-items: center; gap: 8px; }
+/* 三个动作统一 11px 小按钮规格（同 .btn-solid.sm）：主操作实心主题色，
+   「仍然创建」白底砖红描边（不用 .btn-line.danger，它静止态描边是灰的，红字会显得没边框），
+   「酸辣」纯文字无框，靠 margin-left:auto 顶到右侧。 */
+#kidding-move { background: var(--signal); border-color: var(--signal); color: var(--paper); }
+.kidding-keep {
+  background: var(--paper); border: 1px solid var(--danger); color: var(--danger);
+  font: inherit; font-size: 11px; font-weight: 700; letter-spacing: .1em;
+  padding: 8px 16px; transition: background-color 100ms ease;
+}
+.kidding-keep:hover { background: var(--danger-tint); }
+#kidding-never { margin-left: auto; color: var(--ink); }
+.kidding-mute {
+  display: flex; justify-content: flex-end; align-items: center; gap: 7px;
+  margin-top: 16px; padding-top: 10px; border-top: 1px solid #EDEDED;
+  font-size: 11px; letter-spacing: .1em; color: var(--gray);
+}
+.kidding-mute input { width: 12px; height: 12px; margin: 0; }
+
 /* ═══════════ 可读性：加大过小字号（对比度见 :root 的 --gray/--faint） ═══════════ */
 .txt-btn { font-size: 12px; }
 .row-meta { font-size: 11.5px; }
@@ -1361,7 +1419,6 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .cal-exam-sub { font-size: 10.5px; }
 .cal-more { font-size: 11px; }
 .cal-hint { font-size: 12px; }
-.gantt-head { font-size: 11px; }
 .gantt-bar { font-size: 12.5px; }
 .fld-label { font-size: 11px; }
 .insp-kicker { font-size: 12px; }
@@ -1372,7 +1429,6 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .set-sec-title { font-size: 12px; }
 .set-tab { font-size: 12px; }
 .set-links .btn-line { font-size: 12px; }
-.set-about { font-size: 12px; }
 .tl-task { font-size: 12px; }
 
 /* ═══════════ 响应式：窄屏降级 ═══════════ */
@@ -1451,8 +1507,12 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .qa-plus { display: none; }
   .qa-range { display: none; }
   .qa-date-wrap, .quick-add select { border-left: none; border-top: 1px solid var(--rule); padding: 10px; flex: 1 1 50%; min-height: 44px; }
+  .quick-add > .xsel { flex: 1 1 50%; min-height: 44px; padding: 0; }   /* 栏内 select 也要参与 50% 换行，分隔线从左侧改成顶部 */
+  .quick-add > .xsel > .xsel-btn { border: none; border-top: 1px solid var(--rule); height: auto; min-height: 44px; padding: 0 10px; }
   .qa-date-hint { display: block; }
   .qa-date-wrap.has-value .qa-date-hint { display: none; }
+  /* 空值时藏掉 date input 自带的「年/月/日」，否则与 .qa-date-hint 叠成重影（有值后本条失效，正常显示日期） */
+  .qa-date-wrap:not(.has-value) input[type="date"] { color: transparent; }
   .qa-add { border-top: 1px solid var(--heavy); border-left: none; flex-basis: 100%; padding: 13px; }
 
   .row { padding: 12px 4px; gap: 12px; }
@@ -1513,6 +1573,10 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .fld-grid-3, .fld-grid-4 { grid-template-columns: 1fr; }   /* 考试/抽屉表单单列 */
   .set-row { flex-direction: column; align-items: stretch; gap: 6px; }   /* 设置行堆叠 */
   .set-ctl, select.set-ctl { width: 100%; }
+  /* 桌面端 .xsel:has(> select.set-ctl){width:148px} 特异性 (0,2,1) 压过上面这条 (0,1,0)，
+     而 .xsel > select.xsel-native{width:1px !important} 让 select 自己的宽度彻底空转，
+     窄屏设置卡里的下拉仍缩成 148px —— 媒体查询不加特异性，必须照样补一条。 */
+  .xsel:has(> select.set-ctl) { width: 100%; }
   .set-row .accent-picker { justify-content: flex-start; }
   .set-tabs { overflow-x: auto; scrollbar-width: none; }   /* 窄屏标签栏横向滚动 */
   .set-tab { flex: 0 0 auto; padding: 10px 12px 9px; }

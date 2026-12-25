@@ -13,7 +13,10 @@ const path = require('node:path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tasklist-api-'));
 process.env.ADMIN_PASSWORD = 'test-admin-pw';
 
-const { app, backupLabel: backupLabelOf } = require('../server.js');
+const {
+  app, backupLabel: backupLabelOf, createBackup, listBackups, BACKUP_DIR, BACKUP_KEEP,
+  ensureDailyBackup, hasAutoBackupOn, backupDateOf,
+} = require('../server.js');
 
 let server;
 let BASE;
@@ -447,79 +450,186 @@ test('[P1.2] 聚合接口：q/tag 只筛 list，tasks 仍是全量；未登录�
 });
 
 // ---------- 自动备份（P1.3） ----------
+// 2026-12-25：快照是**整库**副本，/api/backups 整组路由收口给管理员（见文件末尾的 403 用例）。
+// restore 作用于「请求者」，所以这一节的建任务 / 查任务也一并换成 adminCookie，否则恢复的是 admin 的数据。
 
 test('[P1.3] 备份：手动快照 → 列表 → 下载 → 恢复当前账号数据', async () => {
-  await api('/api/tasks', { method: 'POST', body: { title: '快照里的任务', priority: 1 }, cookie: u1 });
-  const mk = await api('/api/backups', { method: 'POST', body: { note: '  期末考前留底  ' }, cookie: u1 });
+  await api('/api/tasks', { method: 'POST', body: { title: '快照里的任务', priority: 1 }, cookie: adminCookie });
+  const mk = await api('/api/backups', { method: 'POST', body: { note: '  期末考前留底  ' }, cookie: adminCookie });
   assert.strictEqual(mk.status, 201);
   assert.match(mk.data.name, /^tasks-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d{1,3})?\.db$/, '快照名精确到秒 tasks-YYYY-MM-DD-HHMMSS.db');
   assert.ok(mk.data.size > 0, '快照非空');
   assert.strictEqual(mk.data.note, '期末考前留底', '建快照时可写备注，前后空白应被裁掉');
   assert.strictEqual(mk.data.label, backupLabelOf(mk.data.name), 'label 由文件名派生（2026-12-25 14:30:21）');
 
-  const list = await api('/api/backups', { cookie: u1 });
+  const list = await api('/api/backups', { cookie: adminCookie });
   assert.strictEqual(list.status, 200);
   const row = list.data.find((b) => b.name === mk.data.name);
   assert.ok(row && row.size === mk.data.size, '列表含刚建的快照');
   assert.strictEqual(row.note, '期末考前留底', '列表里应带出备注');
 
-  const dl = await api('/api/backups/' + mk.data.name, { cookie: u1 });
+  const dl = await api('/api/backups/' + mk.data.name, { cookie: adminCookie });
   assert.strictEqual(dl.status, 200, '可下载');
 
   // 快照之后再建一条，然后恢复 → 新那条被覆盖掉，快照里的仍在
-  await api('/api/tasks', { method: 'POST', body: { title: '快照之后的任务', priority: 2 }, cookie: u1 });
-  const rs = await api(`/api/backups/${encodeURIComponent(mk.data.name)}/restore`, { method: 'POST', cookie: u1 });
+  await api('/api/tasks', { method: 'POST', body: { title: '快照之后的任务', priority: 2 }, cookie: adminCookie });
+  const rs = await api(`/api/backups/${encodeURIComponent(mk.data.name)}/restore`, { method: 'POST', cookie: adminCookie });
   assert.strictEqual(rs.status, 200);
   assert.ok(rs.data.imported.tasks >= 1, '恢复报告里应有任务数');
   assert.notStrictEqual(rs.data.safetyBackup, mk.data.name, '留底快照是另一个文件，不会盖掉被恢复的那份');
 
-  const titles = (await listTasks(u1)).map((x) => x.title);
+  const titles = (await listTasks(adminCookie)).map((x) => x.title);
   assert.ok(titles.includes('快照里的任务'), '快照里的任务应回来');
   assert.ok(!titles.includes('快照之后的任务'), '快照之后的改动应被覆盖掉');
 });
 
 test('[P1.3] 备份接口：非法文件名 400 / 不存在 404 / 未登录 401', async () => {
-  assert.strictEqual((await api('/api/backups/..%2F..%2Fetc%2Fpasswd', { cookie: u1 })).status, 400, '路径穿越应被文件名白名单挡住');
-  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { cookie: u1 })).status, 404, '不存在的快照');
+  assert.strictEqual((await api('/api/backups/..%2F..%2Fetc%2Fpasswd', { cookie: adminCookie })).status, 400, '路径穿越应被文件名白名单挡住');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { cookie: adminCookie })).status, 404, '不存在的快照');
   assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'POST' })).status, 401, '未登录');
-  assert.strictEqual((await api('/api/backups', { cookie: u1 })).status, 200);
+  assert.strictEqual((await api('/api/backups', { cookie: adminCookie })).status, 200);
   // 新增的 PUT / DELETE 同样要过文件名白名单与存在性检查
-  assert.strictEqual((await api('/api/backups/..%2Fsecret', { method: 'PUT', body: { note: 'x' }, cookie: u1 })).status, 400, 'PUT 路径穿越');
-  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'PUT', body: { note: 'x' }, cookie: u1 })).status, 404, 'PUT 不存在的快照');
-  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'DELETE', cookie: u1 })).status, 404, 'DELETE 不存在的快照');
+  assert.strictEqual((await api('/api/backups/..%2Fsecret', { method: 'PUT', body: { note: 'x' }, cookie: adminCookie })).status, 400, 'PUT 路径穿越');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'PUT', body: { note: 'x' }, cookie: adminCookie })).status, 404, 'PUT 不存在的快照');
+  assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'DELETE', cookie: adminCookie })).status, 404, 'DELETE 不存在的快照');
   assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'PUT', body: { note: 'x' } })).status, 401, 'PUT 未登录');
   assert.strictEqual((await api('/api/backups/tasks-1999-01-01.db', { method: 'DELETE' })).status, 401, 'DELETE 未登录');
 });
 
 test('[P1.3] 备注与删除：改备注 / 清空备注 / 超长 400 / 类型错 400 / 删除后从列表消失', async () => {
-  const mk = await api('/api/backups', { method: 'POST', cookie: u1 });
+  const mk = await api('/api/backups', { method: 'POST', cookie: adminCookie });
   assert.strictEqual(mk.status, 201);
   const url = `/api/backups/${encodeURIComponent(mk.data.name)}`;
   // 单条 GET 返回的是 .db 文件流，取备注一律走列表接口
   const noteOf = async () => {
-    const l = await api('/api/backups', { cookie: u1 });
+    const l = await api('/api/backups', { cookie: adminCookie });
     const hit = l.data.find((b) => b.name === mk.data.name);
     return hit ? hit.note : null;
   };
 
   assert.strictEqual(mk.data.note, '', '不带 note 时默认为空');
-  const put = await api(url, { method: 'PUT', body: { note: '改考前的最后一版' }, cookie: u1 });
+  const put = await api(url, { method: 'PUT', body: { note: '改考前的最后一版' }, cookie: adminCookie });
   assert.strictEqual(put.status, 200);
   assert.strictEqual(put.data.note, '改考前的最后一版', 'PUT 应回写并回显');
   assert.strictEqual(await noteOf(), '改考前的最后一版', '列表应带出备注');
 
-  const long = await api(url, { method: 'PUT', body: { note: 'x'.repeat(201) }, cookie: u1 });
+  const long = await api(url, { method: 'PUT', body: { note: 'x'.repeat(201) }, cookie: adminCookie });
   assert.strictEqual(long.status, 400, '超过 200 字应 400');
-  assert.strictEqual((await api(url, { method: 'PUT', body: { note: 42 }, cookie: u1 })).status, 400, 'note 非字符串应 400');
+  assert.strictEqual((await api(url, { method: 'PUT', body: { note: 42 }, cookie: adminCookie })).status, 400, 'note 非字符串应 400');
   assert.strictEqual(await noteOf(), '改考前的最后一版', '失败的 PUT 不应改动原值');
 
-  const cleared = await api(url, { method: 'PUT', body: { note: '   ' }, cookie: u1 });
+  const cleared = await api(url, { method: 'PUT', body: { note: '   ' }, cookie: adminCookie });
   assert.strictEqual(cleared.status, 200);
   assert.strictEqual(cleared.data.note, '', '全空白视为清空');
   assert.strictEqual(await noteOf(), '', '清空后列表里也应为空');
 
-  const del = await api(url, { method: 'DELETE', cookie: u1 });
+  const del = await api(url, { method: 'DELETE', cookie: adminCookie });
   assert.strictEqual(del.status, 200);
-  assert.ok(!(await api('/api/backups', { cookie: u1 })).data.some((b) => b.name === mk.data.name), '删除后不应再出现在列表');
-  assert.strictEqual((await api(url, { cookie: u1 })).status, 404, '删除后不可再下载');
+  assert.ok(!(await api('/api/backups', { cookie: adminCookie })).data.some((b) => b.name === mk.data.name), '删除后不应再出现在列表');
+  assert.strictEqual((await api(url, { cookie: adminCookie })).status, 404, '删除后不可再下载');
+});
+
+// ---------- 备份来源与保留策略（2026-12-25 改造：每天一次 / 自动留 30 份 / 手动永不自动删） ----------
+
+test('[备份] 来源写进文件名：HTTP 建的是 tasks-(manual)，自动建的是 auto-(auto)', async () => {
+  const mk = await api('/api/backups', { method: 'POST', body: { note: '手动留底' }, cookie: adminCookie });
+  assert.strictEqual(mk.status, 201);
+  assert.match(mk.data.name, /^tasks-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d{1,3})?\.db$/);
+  assert.strictEqual(mk.data.kind, 'manual', '走 HTTP 建的快照一律算手动');
+
+  const autoFile = await createBackup({ kind: 'auto' });
+  const autoName = path.basename(autoFile);
+  assert.match(autoName, /^auto-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d{1,3})?\.db$/, '自动快照前缀是 auto-');
+  const row = (await api('/api/backups', { cookie: adminCookie })).data.find((b) => b.name === autoName);
+  assert.ok(row, '自动快照也要出现在列表里');
+  assert.strictEqual(row.kind, 'auto');
+  assert.strictEqual(row.date, backupDateOf(autoFile), 'date 由文件名正则取，不再依赖 "tasks-" 的长度');
+});
+
+test('[备份] 旧格式 tasks-YYYY-MM.db（无时间段）仍兼容：能列出、算手动、date 正确', async () => {
+  const file = await createBackup({ kind: 'manual' });
+  const legacy = path.join(BACKUP_DIR, 'tasks-1999-01-01.db');
+  fs.copyFileSync(file, legacy);
+  const row = (await api('/api/backups', { cookie: adminCookie })).data.find((b) => b.name === 'tasks-1999-01-01.db');
+  assert.ok(row, '旧格式快照应仍被列出');
+  assert.strictEqual(row.date, '1999-01-01', '旧格式没有时间段，date 也不能错');
+  assert.strictEqual(row.kind, 'manual', '旧格式一律算手动 → 不会被自动删');
+  assert.strictEqual(row.label, '1999-01-01', '无时间段时 label 只有日期');
+  fs.unlinkSync(legacy);
+});
+
+test(`[备份] 自动快照超过 BACKUP_KEEP(${BACKUP_KEEP}) 份只留最新的，手动快照一份都不删`, async () => {
+  const manualBefore = listBackups().filter((b) => b.kind === 'manual').length;
+  for (let i = 0; i < BACKUP_KEEP + 1; i++) await createBackup({ kind: 'auto' });
+  const after = listBackups();
+  assert.strictEqual(after.filter((b) => b.kind === 'auto').length, BACKUP_KEEP, '自动快照应裁到 BACKUP_KEEP 份');
+  assert.strictEqual(after.filter((b) => b.kind === 'manual').length, manualBefore, '手动快照不参与自动裁剪');
+});
+
+test('[备份] ensureDailyBackup：未到 BACKUP_AT 不建；同一天重复调用只建一份', async () => {
+  const before = listBackups().filter((b) => b.kind === 'auto').length;
+  // 01:00 < BACKUP_AT(02:00) → 不建
+  assert.strictEqual(await ensureDailyBackup(new Date(2001, 0, 2, 1, 0, 0)), null, '还没到点不应备份');
+  assert.strictEqual(listBackups().filter((b) => b.kind === 'auto').length, before, '没到点时不该多出快照');
+
+  const at = new Date(2001, 0, 2, 23, 59, 0);
+  const made = await ensureDailyBackup(at);
+  assert.ok(made, '过了 BACKUP_AT 且当天没有快照 → 补一份');
+  assert.strictEqual(path.basename(made), 'auto-2001-01-02-235900.db', '文件名日期须与所查的那天一致');
+  assert.ok(hasAutoBackupOn('2001-01-02'), '建完后当天应查得到 auto 快照');
+  assert.strictEqual(await ensureDailyBackup(at), null, '同一天再查不应重复建');
+});
+
+// ---------- 2026-12-25 整体审查修复的回归 ----------
+
+test('[任务] POST 接受 done:1（原来 validate 校验了 done，INSERT 却没这一列，静默丢成 0）', async () => {
+  const r = await api('/api/tasks', { method: 'POST', body: { title: '建就是已完成', priority: 3, done: 1 }, cookie: u1 });
+  assert.strictEqual(r.status, 201);
+  assert.strictEqual(r.data.done, 1, '响应应回显 done=1');
+  assert.ok((await api('/api/tasks?status=done', { cookie: u1 })).data.some((t) => t.id === r.data.id), '应能在「已完成」里查到');
+  assert.strictEqual((await api('/api/tasks', { method: 'POST', body: { title: '不传 done' }, cookie: u1 })).data.done, 0, '不传时默认未完成');
+});
+
+test('[考试] PUT 回写 task_id：task_id 为 NULL 的考试连续编辑只建一个任务（原来每次都新建且永不回填）', async () => {
+  const ex = await api('/api/exams', { method: 'POST', body: { subject: '概率论', exam_date: '2020-05-05', start_time: '10:00', duration_min: 90 }, cookie: u1 });
+  assert.strictEqual(ex.status, 201);
+  await api(`/api/tasks/${ex.data.task_id}`, { method: 'DELETE', cookie: u1 });
+  await api(`/api/trash/${ex.data.task_id}`, { method: 'DELETE', cookie: u1 });   // 彻底删除 → 外键把 task_id 置空
+  const before = (await api('/api/tasks?view=all', { cookie: u1 })).data.length;
+
+  const put1 = await api(`/api/exams/${ex.data.id}`, { method: 'PUT', body: { subject: '概率论（补考）' }, cookie: u1 });
+  assert.strictEqual(put1.status, 200);
+  assert.ok(put1.data.task_id, 'PUT 必须把 syncExamTask 建出的任务回写到 exams.task_id（POST 一直有，PUT 漏了）');
+  assert.strictEqual((await api('/api/tasks?view=all', { cookie: u1 })).data.length, before + 1, '只该新建 1 个任务');
+
+  const put2 = await api(`/api/exams/${ex.data.id}`, { method: 'PUT', body: { subject: '概率论（再改）' }, cookie: u1 });
+  assert.strictEqual(put2.data.task_id, put1.data.task_id, '第二次编辑应复用同一个任务');
+  assert.strictEqual((await api('/api/tasks?view=all', { cookie: u1 })).data.length, before + 1, '第二次编辑不该再多出任务');
+});
+
+test('[备份] 整库快照收口给管理员：普通用户 list / 下载 / 删除 / 恢复一律 403', async () => {
+  const name = (await api('/api/backups', { cookie: adminCookie })).data[0].name;
+  assert.strictEqual((await api('/api/backups', { cookie: u1 })).status, 403, '普通用户不该看到别人的整库快照列表');
+  assert.strictEqual((await api(`/api/backups/${encodeURIComponent(name)}`, { cookie: u1 })).status, 403, '不该能下载别人的整库副本');
+  assert.strictEqual((await api('/api/backups', { method: 'POST', cookie: u1 })).status, 403, '不该能替全库建快照');
+  assert.strictEqual((await api(`/api/backups/${encodeURIComponent(name)}`, { method: 'DELETE', cookie: u1 })).status, 403, '不该能删掉管理员的快照');
+  assert.strictEqual((await api(`/api/backups/${encodeURIComponent(name)}/restore`, { method: 'POST', cookie: u1 })).status, 403);
+  assert.strictEqual((await api('/api/backups', { cookie: adminCookie })).status, 200, '管理员照常可访问');
+});
+
+test('[视图] view=backlog 只返回「过去未完成」的任务（无日期与未来的都不算积压）', async () => {
+  const T = '2021-03-10';
+  const mk = async (title, body = {}) => (await api('/api/tasks', { method: 'POST', body: { title, ...body }, cookie: u1 })).data;
+  const past = await mk('积压-昨天', { due_date: '2021-03-09' });
+  const sameDay = await mk('今天到期', { due_date: T });
+  const future = await mk('本周之后', { due_date: '2021-03-20' });
+  const undated = await mk('无日期');
+  const donePast = await mk('过去已完成', { due_date: '2021-03-01', done: 1 });
+
+  const ids = (await api(`/api/tasks?view=backlog&today=${T}`, { cookie: u1 })).data.map((t) => t.id);
+  assert.ok(ids.includes(past.id), '过去未完成 → 属于积压');
+  assert.ok(!ids.includes(sameDay.id), '今天到期不算「过去」');
+  assert.ok(!ids.includes(future.id), '未来的任务不算积压');
+  assert.ok(!ids.includes(undated.id), '无日期的任务不算积压');
+  assert.ok(!ids.includes(donePast.id), '已完成的任务不算积压');
 });

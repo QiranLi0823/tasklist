@@ -615,8 +615,10 @@ function taskQuery(uid, query = {}) {
       where.push('done = 0 AND due_date > @today AND due_date <= @wkEnd');
       params.today = today; params.wkEnd = wkEnd;
     } else if (view === 'backlog') {
-      where.push('done = 0 AND (due_date IS NULL OR due_date > @wkEnd)');
-      params.wkEnd = wkEnd;
+      // 积压 = 过去没完成的任务（逾期）。原定义是「无日期 或 本周之后」，
+      // 2026-12-25 按要求改成只看过去的：无日期与未来的任务不再算积压，只能在「全部」里看到。
+      where.push('done = 0 AND due_date IS NOT NULL AND due_date < @today');
+      params.today = today;
     } else if (view === 'done') {
       where.push('done = 1');
     } else {
@@ -794,14 +796,15 @@ app.post('/api/tasks', (req, res) => {
   const tags = normalizeTags(b.tags !== undefined ? b.tags : b.tag);   // b.tag 为旧契约回退
   const taskId = db.transaction(() => {
     const info = db.prepare(
-      `INSERT INTO tasks (user_id, title, notes, priority, due_date, due_time, start_date, subtasks, sort_order)
-       VALUES (@uid, @title, @notes, @priority, @due_date, @due_time, @start_date, @subtasks,
+      `INSERT INTO tasks (user_id, title, notes, priority, due_date, due_time, start_date, subtasks, done, sort_order)
+       VALUES (@uid, @title, @notes, @priority, @due_date, @due_time, @start_date, @subtasks, @done,
                COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
     ).run({
       uid,
       title: b.title.trim(),
       notes: (b.notes || '').toString(),
       priority: Number(b.priority || 2),
+      done: Number(b.done || 0),   // validate() 一直在校验 done ∈ {0,1}，但 INSERT 漏了这一列，传 done:1 会被静默丢弃
       due_date: b.due_date || null,
       due_time: b.due_time || null,
       start_date: b.start_date || null,
@@ -1062,16 +1065,24 @@ app.put('/api/exams/:id', (req, res) => {
   } else if (req.body.start_time !== undefined || req.body.duration_min !== undefined) {
     m.end_time = minToTime(timeToMin(m.start_time) + m.duration_min);
   }
-  db.prepare(
-    `UPDATE exams SET subject=@subject, teacher=@teacher, exam_date=@exam_date, start_time=@start_time,
-       duration_min=@duration_min, end_time=@end_time, campus=@campus, room=@room, inv_a=@inv_a,
-       inv_b=@inv_b, a_is_teacher=@a_is_teacher, my_role=@my_role, department=@department, arrive_min=@arrive_min,
-       priority=@priority, notes=@notes, updated_at=datetime('now')
-     WHERE id=@id AND user_id=@uid`
-  ).run({ ...m, id: ex.id, uid });
-  const updated = db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id);
-  db.transaction(() => syncExamTask(updated))();
-  res.json(db.prepare('SELECT * FROM exams WHERE id = ?').get(ex.id));
+  // 三条写语句必须同事务：改考试 → 同步关联任务 → 回写 task_id。
+  // 原来 PUT 把 syncExamTask 的返回值直接丢了（POST 有回写），于是 task_id 为 NULL 的考试
+  // （关联任务被彻底删除触发 ON DELETE SET NULL，或被 943 行的垃圾桶逻辑置空）
+  // 每次编辑都新建一个任务却永远不回填——实测连改 3 次，tasks 从 1 条涨到 3 条。
+  const updated = db.transaction(() => {
+    db.prepare(
+      `UPDATE exams SET subject=@subject, teacher=@teacher, exam_date=@exam_date, start_time=@start_time,
+         duration_min=@duration_min, end_time=@end_time, campus=@campus, room=@room, inv_a=@inv_a,
+         inv_b=@inv_b, a_is_teacher=@a_is_teacher, my_role=@my_role, department=@department, arrive_min=@arrive_min,
+         priority=@priority, notes=@notes, updated_at=datetime('now')
+       WHERE id=@id AND user_id=@uid`
+    ).run({ ...m, id: ex.id, uid });
+    const exam = db.prepare('SELECT * FROM exams WHERE id = ? AND user_id = ?').get(ex.id, uid);
+    const taskId = syncExamTask(exam);
+    db.prepare('UPDATE exams SET task_id = ? WHERE id = ?').run(taskId, ex.id);
+    return { ...exam, task_id: taskId };   // 原来这里又 SELECT 了一遍，其实可以直接返回
+  })();
+  res.json(updated);
 });
 
 // 删除考试（软删除；?task=1 默认一并把关联任务移入垃圾桶，task=0 保留任务）
@@ -1357,11 +1368,16 @@ app.post('/api/import', (req, res) => {
 // ═══════════ 自动备份（整库 .db 快照，区别于按用户的 JSON 导出） ═══════════
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-const BACKUP_KEEP = Math.max(1, Number(process.env.BACKUP_KEEP) || 7);   // 保留份数
-const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS) || 6) * 3600 * 1000;
-// 文件名白名单：tasks-YYYY-MM-DD.db（旧格式）、tasks-YYYY-MM-DD-HHMMSS.db、
-// tasks-YYYY-MM-DD-HHMMSS-N.db（同一秒内多份时的去重后缀）——顺带挡住路径穿越
-const BACKUP_NAME_RE = /^tasks-(\d{4}-\d{2}-\d{2})(?:-(\d{6}))?(?:-(\d{1,3}))?\.db$/;
+const BACKUP_KEEP = Math.max(1, Number(process.env.BACKUP_KEEP) || 30);   // 自动备份保留份数；手动备份不参与裁剪
+// 自动备份触发：本地时刻过了 BACKUP_AT、且当天还没有 auto 快照时才补一份，每 BACKUP_POLL_MS 复查一次。
+// 不用 setInterval(24h)：那样每重启一次就会立刻多备份一份，一天能攒出好几份。
+const BACKUP_AT = /^\d{2}:\d{2}$/.test(process.env.BACKUP_AT || '') ? process.env.BACKUP_AT : '02:00';
+const BACKUP_POLL_MS = 15 * 60 * 1000;
+// 文件名白名单，前缀即来源（顺带挡住路径穿越）：
+//   auto-YYYY-MM-DD[-HHMMSS[-N]].db   自动备份 → 参与 BACKUP_KEEP 滚动裁剪
+//   tasks-YYYY-MM-DD[-HHMMSS[-N]].db  手动备份（含旧格式 tasks-YYYY-MM.db）→ 永不自动删，只能手动删
+// 来源写进文件名而不是 meta.json：meta.json 损坏或丢失也不会丢来源，且不用给它做 schema 迁移。
+const BACKUP_NAME_RE = /^(tasks|auto)-(\d{4}-\d{2}-\d{2})(?:-(\d{6}))?(?:-(\d{1,3}))?\.db$/;
 const BACKUP_NOTE_MAX = 200;                       // 备注长度上限
 const BACKUP_META = path.join(BACKUP_DIR, 'meta.json');   // 备注存侧车文件，不进库（快照本身是库的副本）
 
@@ -1371,6 +1387,11 @@ function backupStamp(d = new Date()) {
   const t = [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('');
   return `${fmtDate(d)}-${t}`;
 }
+
+// 来源与日期一律从文件名解析——原来 listBackups() 用 name.slice(6, 16) 取日期，
+// 等于把 'tasks-' 这 6 个字符的长度写死了，加前缀就会错，所以统一走 BACKUP_NAME_RE。
+function backupKindOf(file) { return path.basename(file).startsWith('auto-') ? 'auto' : 'manual'; }
+function backupDateOf(file) { const m = BACKUP_NAME_RE.exec(path.basename(file)); return m ? m[2] : ''; }
 
 function listBackupFiles() {
   if (!fs.existsSync(BACKUP_DIR)) return [];
@@ -1410,30 +1431,54 @@ function uniqueBackupName(base) {
 
 // 生成一份整库快照。用 better-sqlite3 的 backup()（SQLite 在线备份 API）而不是 fs 拷贝：
 // WAL 模式下直接拷 .db 会漏掉 -wal 里尚未落盘的数据。
-// tag 默认精确到秒（tasks-今天-此刻），所以每次手动备份都是独立一份，不会盖掉当天的快照。
-async function createBackup(tag) {
+// opts.kind: 'manual'(默认，前缀 tasks-) | 'auto'(前缀 auto-)，只有 auto 参与 BACKUP_KEEP 裁剪。
+// opts.tag 可指定日期段（兼容旧签名 createBackup('2026-12-25-143021')）；默认精确到秒，
+// 所以每次备份都是独立一份，不会盖掉同一天的其它快照。
+async function createBackup(opts = {}) {
+  const o = typeof opts === 'string' ? { kind: 'manual', tag: opts } : (opts || {});
+  const kind = o.kind === 'auto' ? 'auto' : 'manual';
+  const prefix = kind === 'auto' ? 'auto' : 'tasks';
   if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  const raw = String(tag === undefined || tag === null ? '' : tag).trim() || backupStamp();
-  const base = /^tasks-/.test(raw) ? raw : `tasks-${raw}`;   // 兼容传 'tasks-...' 或只传 '2026-12-25-143021'
+  const raw = String(o.tag === undefined || o.tag === null ? '' : o.tag).trim() || backupStamp();
+  const base = /^(tasks|auto)-/.test(raw) ? raw : `${prefix}-${raw}`;   // 兼容传 'tasks-...' 或只传 '2026-12-25-143021'
   const name = uniqueBackupName(base);
   const file = path.join(BACKUP_DIR, name);
   await db.backup(file);
-  // 只留最近 N 份，并同步清掉被删快照的备注
-  const meta = readBackupMeta();
-  let pruned = false;
-  for (const stale of listBackupFiles().slice(BACKUP_KEEP)) {
-    fs.unlinkSync(stale);
-    if (Object.prototype.hasOwnProperty.call(meta, path.basename(stale))) { delete meta[path.basename(stale)]; pruned = true; }
+  // 裁剪只发生在 auto 池里：手动备份永不自动删（要删只能走 DELETE /api/backups/:name）
+  if (kind === 'auto') {
+    const meta = readBackupMeta();
+    let pruned = false;
+    for (const stale of listBackupFiles().filter((f) => backupKindOf(f) === 'auto').slice(BACKUP_KEEP)) {
+      fs.unlinkSync(stale);
+      if (Object.prototype.hasOwnProperty.call(meta, path.basename(stale))) { delete meta[path.basename(stale)]; pruned = true; }
+    }
+    if (pruned) writeBackupMeta(meta);
   }
-  if (pruned) writeBackupMeta(meta);
   return file;
+}
+
+// 当天（本地日期）是否已有自动快照
+function hasAutoBackupOn(dateStr) {
+  return listBackupFiles().some((f) => backupKindOf(f) === 'auto' && backupDateOf(f) === dateStr);
+}
+
+// 每天一份的判定：现在已过 BACKUP_AT 且当天还没有 auto 快照 → 补一份。
+// 幂等——同一天调用多少次都最多只有一份，所以「启动时查一次 + 15 分钟轮询」都不会重复备份。
+async function ensureDailyBackup(now = new Date()) {
+  const at = Number(BACKUP_AT.slice(0, 2)) * 60 + Number(BACKUP_AT.slice(3, 5));
+  if (now.getHours() * 60 + now.getMinutes() < at) return null;   // 今天这个点还没到
+  const today = fmtDate(now);
+  if (hasAutoBackupOn(today)) return null;
+  // 把 now 一路传给 createBackup，文件名里的日期才和刚查过的 today 一致；
+  // 否则传非当前时间调用时会建出一个「日期对不上」的快照，下次查还是判定为缺失、又建一份。
+  return createBackup({ kind: 'auto', tag: backupStamp(now) });
 }
 
 // 展示名：2026-12-25 14:30:21（旧格式无时间段时只显示日期；带 -N 后缀的标成 #N）
 function backupLabel(name) {
   const m = BACKUP_NAME_RE.exec(name);
-  if (!m) return name.replace(/^tasks-/, '').replace(/\.db$/, '');
-  const [, date, hhmmss, seq] = m;
+  if (!m) return name.replace(/^(tasks|auto)-/, '').replace(/\.db$/, '');
+  const [, , date, hhmmss, seq] = m;
   const t = hhmmss ? ` ${hhmmss.slice(0, 2)}:${hhmmss.slice(2, 4)}:${hhmmss.slice(4, 6)}` : '';
   return `${date}${t}${seq ? ` #${seq}` : ''}`;
 }
@@ -1444,7 +1489,7 @@ function listBackups() {
     const st = fs.statSync(f);
     const name = path.basename(f);
     return {
-      name, date: name.slice(6, 16), label: backupLabel(name),
+      name, date: backupDateOf(f), kind: backupKindOf(f), label: backupLabel(name),
       size: st.size, mtime: new Date(st.mtimeMs).toISOString(),
       note: typeof meta[name] === 'string' ? meta[name] : '',
     };
@@ -1478,10 +1523,13 @@ function payloadFromBackup(file, uid) {
   }
 }
 
-app.get('/api/backups', (req, res) => res.json(listBackups()));
+// 快照是**整库**副本，不属于某个账号：非管理员能列出/下载，就等于读到别人的全部任务与账号；
+// DELETE 还会删掉管理员建的快照（备份目录不在库里，删了无法恢复）。
+// 所以整组 /api/backups 路由收口给管理员，前端同步隐藏「自动备份」区块（按 currentUser.role）。
+app.get('/api/backups', requireAdmin, (req, res) => res.json(listBackups()));
 
 // 手动备份一次（自动备份之外的兜底）；可带 note 给这份快照写备注
-app.post('/api/backups', async (req, res, next) => {
+app.post('/api/backups', requireAdmin, async (req, res, next) => {
   try {
     const body = req.body || {};
     if (body.note !== undefined && typeof body.note !== 'string') {
@@ -1490,7 +1538,7 @@ app.post('/api/backups', async (req, res, next) => {
     if (typeof body.note === 'string' && body.note.trim().length > BACKUP_NOTE_MAX) {
       return res.status(400).json({ error: `备注过长（最多 ${BACKUP_NOTE_MAX} 字）` });
     }
-    const file = await createBackup();
+    const file = await createBackup({ kind: 'manual' });
     const name = path.basename(file);
     const note = setBackupNote(name, body.note || '');
     const info = listBackups().find((b) => b.name === name);
@@ -1500,7 +1548,7 @@ app.post('/api/backups', async (req, res, next) => {
 });
 
 // 下载快照
-app.get('/api/backups/:name', (req, res, next) => {
+app.get('/api/backups/:name', requireAdmin, (req, res, next) => {
   const name = String(req.params.name || '');
   if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
   const file = path.join(BACKUP_DIR, name);
@@ -1511,7 +1559,7 @@ app.get('/api/backups/:name', (req, res, next) => {
 });
 
 // 改备注
-app.put('/api/backups/:name', (req, res, next) => {
+app.put('/api/backups/:name', requireAdmin, (req, res, next) => {
   const name = String(req.params.name || '');
   if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
   const file = path.join(BACKUP_DIR, name);
@@ -1529,7 +1577,7 @@ app.put('/api/backups/:name', (req, res, next) => {
 });
 
 // 删除某份快照（不可撤销；备份目录不在库里，恢复也救不回被删的快照文件）
-app.delete('/api/backups/:name', (req, res, next) => {
+app.delete('/api/backups/:name', requireAdmin, (req, res, next) => {
   const name = String(req.params.name || '');
   if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
   const file = path.join(BACKUP_DIR, name);
@@ -1544,7 +1592,7 @@ app.delete('/api/backups/:name', (req, res, next) => {
 
 // 用快照恢复当前用户的数据：先给现有状态留一份安全快照（失败可回退），再整体覆盖。
 // 注意这是「按用户」恢复——快照是整库的，取其中属于当前用户的部分。
-app.post('/api/backups/:name/restore', async (req, res, next) => {
+app.post('/api/backups/:name/restore', requireAdmin, async (req, res, next) => {
   const name = String(req.params.name || '');
   if (!BACKUP_NAME_RE.test(name)) return res.status(400).json({ error: '备份文件名不合法' });
   const file = path.join(BACKUP_DIR, name);
@@ -1553,7 +1601,7 @@ app.post('/api/backups/:name/restore', async (req, res, next) => {
     const uid = req.user.id;
     // 先读出快照内容，再给当前状态留底：留底名带秒级时间戳，不会盖掉被恢复的那份
     const payload = payloadFromBackup(file, uid);
-    const safety = await createBackup();
+    const safety = await createBackup({ kind: 'manual' });   // 用户触发的留底 → 算手动，不会被自动裁掉
     const counts = importPayload(uid, payload);
     res.json({ ok: true, restoredFrom: name, safetyBackup: path.basename(safety), imported: counts });
   } catch (err) { next(err); }
@@ -1623,12 +1671,12 @@ if (require.main === module) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // 自动备份：启动时补一份，之后每 BACKUP_INTERVAL_MS 一次（默认 6 小时，跨天自然新建）。
-  // 快照名精确到秒，所以每次 tick 都是独立一份，靠 BACKUP_KEEP 滚动保留最近 N 份。
+  // 自动备份：每天 BACKUP_AT（默认 02:00）之后确保当天有一份 auto 快照，每 BACKUP_POLL_MS 复查一次。
+  // 改成日期门控而不是原来的 setInterval(6h)：那样每重启一次就立刻多备份一份，一天能攒出好几份。
   // unref() 让定时器不阻止进程退出；失败只记日志，不能因为备份写不进去就把服务干掉。
-  const tick = () => createBackup().catch((err) => console.error('[backup] 备份失败:', err.message));
-  tick();
-  setInterval(tick, BACKUP_INTERVAL_MS).unref();
+  const ensure = () => ensureDailyBackup().catch((err) => console.error('[backup] 备份失败:', err.message));
+  ensure();
+  setInterval(ensure, BACKUP_POLL_MS).unref();
 }
 
 // 供测试与外部复用：导出 app、db 与内部工具函数（不改变原有行为）
@@ -1648,5 +1696,6 @@ module.exports = {
   semesterName, semesterOverlap, importRows, importPayload,
   // 备份（P1.3）
   createBackup, listBackups, payloadFromBackup, BACKUP_DIR, BACKUP_NAME_RE,
-  BACKUP_NOTE_MAX, readBackupMeta, setBackupNote, backupLabel, backupStamp,
+  BACKUP_KEEP, BACKUP_NOTE_MAX, readBackupMeta, setBackupNote, backupLabel, backupStamp,
+  ensureDailyBackup, hasAutoBackupOn, backupKindOf, backupDateOf, BACKUP_AT, BACKUP_POLL_MS,
 };

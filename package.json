@@ -1,6 +1,6 @@
 {
   "name": "tasklist",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "个人任务清单 - Express + SQLite",
   "main": "server.js",
   "scripts": {

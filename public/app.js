@@ -1,6 +1,17 @@
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 给 <select> 赋值并同步自定义下拉外观（.xsel-btn 的文字读的是 select 的当前值）。
+// 直接 `el.value = x` 是 property 赋值，XSel 的 attribute 监听抓不到，按钮会停在旧文字；
+// 但也不能用 XSel.setValue——它会派发 change，而 applySettings / renderBackups 这类
+// 「把数据填进表单」的场景派发 change 会触发保存设置、打开快照浮层等副作用。
+const setSel = (sel, v) => {
+  const el = typeof sel === 'string' ? $(sel) : sel;
+  if (!el) return;
+  el.value = v;
+  if (window.XSel) XSel.refresh(el);
+};
+
 const now0 = new Date();
 const state = {
   view: 'today',        // today | week | backlog | done | all
@@ -148,12 +159,11 @@ async function refresh() {
   $('#qa-tag').innerHTML = '<option value="">无标签</option>' +
     allTags.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   $('#tag-list').innerHTML = allTags.map((t) => `<option value="${escapeHtml(t)}">`).join('');
-  $('#qa-tag').value = allTags.includes(qaTag) ? qaTag : '';
-  $('#qa-priority').value = qaPri || String(settings.defPriority);
-  if (window.XSel) { XSel.refresh($('#qa-tag')); XSel.refresh($('#qa-priority')); }   // options 被重写，刷新自定义下拉
+  setSel('#qa-tag', allTags.includes(qaTag) ? qaTag : '');
+  setSel('#qa-priority', qaPri || String(settings.defPriority));
   if (pendingQa) {
-    if (pendingQa.tag && allTags.includes(pendingQa.tag)) $('#qa-tag').value = pendingQa.tag;
-    if (pendingQa.priority) $('#qa-priority').value = pendingQa.priority;
+    if (pendingQa.tag && allTags.includes(pendingQa.tag)) setSel('#qa-tag', pendingQa.tag);
+    if (pendingQa.priority) setSel('#qa-priority', pendingQa.priority);
     pendingQa = null;
   }
 
@@ -192,7 +202,7 @@ function renderNav(allTasks, trashCount) {
   const counts = {
     today: pend.filter((t) => t.due_date && t.due_date <= today).length,
     week: pend.filter((t) => t.due_date && t.due_date > today && t.due_date <= wkEnd).length,
-    backlog: pend.filter((t) => !t.due_date || t.due_date > wkEnd).length,
+    backlog: pend.filter((t) => t.due_date && t.due_date < today).length,   // 与 server 的 view=backlog 同口径：只数过去未完成的
     done: allTasks.length - pend.length,
     trash: trashCount || 0,
     exams: latestExams.length,
@@ -586,6 +596,12 @@ $('#quick-add').addEventListener('submit', async (e) => {
   let dueDate = $('#qa-due').value || null;
   if (startDate && !dueDate) dueDate = startDate;   // 只填开始日则视为单日
   if (startDate && dueDate && startDate > dueDate) { alert('开始日期不能晚于截止日期'); return; }
+  // 截止日期已过 → 先弹「ARE KIDDING?」确认卡（设置里可关：默认值 → 逾期提醒 WARN）
+  if (dueDate && dueDate < todayStr() && settings.warnPastDue !== false) {
+    const act = await kiddingCard(title, dueDate);
+    if (!act) return;                        // 酸辣：不创建，录入栏里的内容原样保留
+    if (act === 'move') dueDate = todayStr();
+  }
   try {
     await api('/api/tasks', {
       method: 'POST',
@@ -701,7 +717,7 @@ $('#search-clear').addEventListener('click', () => {
 
 // 是否有任意弹窗/抽屉打开（后台静默刷新与快捷键守卫共用）
 function anyDialogOpen() {
-  return ['inspector', 'set-card', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card', 'admin-card', 'confirm-card', 'pwd-card']
+  return ['inspector', 'set-card', 'tag-card', 'day-panel', 'exam-card', 'opt-card', 'exdel-card', 'sem-card', 'admin-card', 'confirm-card', 'pwd-card', 'kidding-card']
     .some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
 }
 
@@ -1044,7 +1060,7 @@ function openInspector(id) {
   $('#ed-title').value = t.title;
   $('#ed-notes').value = t.notes || '';
   $('#ed-tag').value = (t.tags || []).join(', ');
-  $('#ed-priority').value = t.priority;
+  setSel('#ed-priority', t.priority);
   $('#ed-start').value = t.start_date || '';
   $('#ed-due').value = t.due_date || '';
   $('#ed-time').value = t.due_time || '';
@@ -1285,11 +1301,12 @@ let optCache = [];   // 字典选项 [{kind,name,count}]
 
 function fillOptionSelects() {
   for (const [sel, kind] of [['#ex-campus', 'campus'], ['#ex-dept', 'department']]) {
-    const cur = $(sel).value;
+    const el = $(sel);
+    const cur = el.value;
     const names = optCache.filter((o) => o.kind === kind).map((o) => o.name);
-    $(sel).innerHTML = '<option value="">未选择</option>' +
+    el.innerHTML = '<option value="">未选择</option>' +
       names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
-    if (names.includes(cur)) $(sel).value = cur;
+    if (names.includes(cur)) el.value = cur;
     if (window.XSel) XSel.refresh(sel);   // options 变了，同步自定义下拉的列表
   }
 }
@@ -1325,17 +1342,17 @@ async function openExamForm(id) {
   $('#ex-dur').value = x ? x.duration_min : settings.examDuration;
   $('#ex-room').value = x ? x.room : '';
   const role = x && x.my_role === 'b' ? 'b' : 'a';
-  $('#ex-my-role').value = role;
+  setSel('#ex-my-role', role);
   // 我的槽位不存名字，搭档姓名在另一槽位
   $('#ex-partner').value = x ? (role === 'a' ? x.inv_b : x.inv_a) : '';
   $('#ex-partner-is-teacher').checked = x ? !!x.a_is_teacher : false;
   $('#ex-arrive').value = x ? x.arrive_min : settings.examArrive;
-  $('#ex-priority').value = x ? x.priority : 2;
+  setSel('#ex-priority', x ? x.priority : 2);
   $('#ex-notes').value = x ? x.notes : '';
   $('#ex-end').value = x ? x.end_time : '';
   fillOptionSelects();
-  $('#ex-campus').value = x ? x.campus : '';
-  $('#ex-dept').value = x ? x.department : '';
+  setSel('#ex-campus', x ? x.campus : '');
+  setSel('#ex-dept', x ? x.department : '');
   $('#ex-task-link').textContent = x && x.task_id
     ? `已关联任务 #${x.task_id} · 保存后同步标题与时间`
     : '保存后自动生成监考任务（#考试 标签）';
@@ -1988,6 +2005,7 @@ const settings = {
   examDuration: 110,      // 考试默认时长（分）
   examArrive: 20,         // 考试默认提前到场（分）
   examDelTask: 'both',    // 删除考试默认：both=连带任务 | only=仅删考试
+  warnPastDue: true,      // 快速录入填了过去的截止日期时弹「ARE KIDDING?」确认卡
   lastTab: 'appearance',  // 设置面板上次停留的标签（appearance|defaults|exam|data|account）
 };
 
@@ -2010,18 +2028,19 @@ function applySettings() {
   document.body.classList.toggle('reduce-anim', !settings.anim);
   document.querySelectorAll('#set-accent .accent-dot')
     .forEach((d) => d.classList.toggle('active', d.dataset.accent === settings.accent));
-  $('#set-density').value = settings.density;
-  $('#set-tl').value = settings.tlDefault;
+  setSel('#set-density', settings.density);
+  setSel('#set-tl', settings.tlDefault);
   $('#set-hover').checked = !!settings.hoverOpen;
-  $('#set-view').value = settings.startView || '';
-  $('#set-layout').value = settings.startLayout || '';
-  $('#set-sort').value = settings.startSort || '';
-  $('#set-pri').value = String(settings.defPriority);
-  $('#set-undo').value = String(settings.undoMs);
+  setSel('#set-view', settings.startView || '');
+  setSel('#set-layout', settings.startLayout || '');
+  setSel('#set-sort', settings.startSort || '');
+  setSel('#set-pri', String(settings.defPriority));
+  setSel('#set-undo', String(settings.undoMs));
   $('#set-anim').checked = !!settings.anim;
   $('#set-exam-dur').value = settings.examDuration;
   $('#set-exam-arrive').value = settings.examArrive;
-  $('#set-exam-del').value = settings.examDelTask;
+  setSel('#set-exam-del', settings.examDelTask);
+  $('#set-warn-past').checked = settings.warnPastDue !== false;
 }
 
 // 切换设置面板标签：.set-tab[data-set-tab] 与 .set-panel[data-set-panel] 按同名配对
@@ -2081,6 +2100,7 @@ let backupSel = '';           // 当前选中的快照文件名
 let snapLastFocus = null;     // 打开浮层前的焦点，关闭时归还
 
 async function loadBackups() {
+  if (!currentUser || currentUser.role !== 'admin') return;   // 快照是整库副本，接口已收口给管理员，非管理员不拉
   try {
     renderBackups(await api('/api/backups'));
   } catch { /* 拉不到只空着这一栏，不影响设置面板其余部分 */ }
@@ -2091,12 +2111,12 @@ function renderBackups(list) {
   const sel = $('#backup-select');
   if (!sel) return;
   sel.innerHTML = backupList.length
-    ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${(b.size / 1024).toFixed(1)} KB${b.note ? ' · ' + escapeHtml(b.note) : ''}</option>`).join('')
+    ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${b.kind === 'auto' ? '自动' : '手动'} · ${(b.size / 1024).toFixed(1)} KB${b.note ? ' · ' + escapeHtml(b.note) : ''}</option>`).join('')
     : '<option value="">暂无快照，点「立即备份 .db」生成第一份</option>';
   sel.disabled = !backupList.length;
   // 尽量保持原选中项，否则选最新的一份
   if (!backupList.some((b) => b.name === backupSel)) backupSel = backupList.length ? backupList[0].name : '';
-  sel.value = backupSel;
+  setSel(sel, backupSel);
   if (!$('#snap-card').hidden) renderSnapCard();   // 浮层开着时同步刷新内容
 }
 
@@ -2108,7 +2128,7 @@ function currentBackup() {
 function renderSnapCard() {
   const b = currentBackup();
   if (!b) { closeSnapCard(); return; }
-  $('#snap-title').textContent = `${b.label} · ${(b.size / 1024).toFixed(1)} KB`;
+  $('#snap-title').textContent = `${b.label} · ${b.kind === 'auto' ? '自动' : '手动'} · ${(b.size / 1024).toFixed(1)} KB`;
   const note = $('#snap-note');
   if (document.activeElement !== note) note.value = b.note || '';
   $('#snap-download').href = `/api/backups/${encodeURIComponent(b.name)}`;
@@ -2212,6 +2232,7 @@ $('#set-sort').addEventListener('change', (e) => { settings.startSort = e.target
 $('#set-pri').addEventListener('change', (e) => { settings.defPriority = Number(e.target.value); saveSettings(); });
 $('#set-undo').addEventListener('change', (e) => { settings.undoMs = Number(e.target.value); saveSettings(); });
 $('#set-anim').addEventListener('change', (e) => { settings.anim = e.target.checked; saveSettings(); applySettings(); });
+$('#set-warn-past').addEventListener('change', (e) => { settings.warnPastDue = e.target.checked; saveSettings(); });
 $('#set-exam-dur').addEventListener('change', (e) => {
   const v = Number(e.target.value);
   settings.examDuration = (v >= 10 && v <= 600) ? v : 110;
@@ -2329,6 +2350,37 @@ function closeConfirmCard(result) {
 $('#confirm-ok').addEventListener('click', () => closeConfirmCard(true));
 $('#confirm-cancel').addEventListener('click', () => closeConfirmCard(false));
 $('#confirm-scrim').addEventListener('click', () => closeConfirmCard(false));
+
+// 逾期录入确认卡（ARE KIDDING?）：快速录入填了过去的截止日期时弹出。
+// 返回 'move'（改到今天）| 'keep'（仍然创建）| null（酸辣，不创建、录入内容保留）。
+// 勾了「以后别问了」会顺手写进 settings.warnPastDue = false，下次直接创建。
+let kiddingResolve = null;
+function kiddingCard(title, dueDate) {
+  return new Promise((resolve) => {
+    if (kiddingResolve) kiddingResolve(null);   // 理论上不会重入，兜底关掉上一张
+    kiddingResolve = resolve;
+    const days = Math.max(0, Math.round((new Date(todayStr()) - new Date(dueDate)) / 86400000));
+    $('#kidding-text').innerHTML =
+      `「${escapeHtml(title)}」的截止日期是 <em>${escapeHtml(dueDate)}</em>，已经过去 <em>${days}</em> 天了。这条任务确定不是用来怀念的？`;
+    $('#kidding-mute').checked = false;
+    $('#kidding-card').hidden = false;
+    $('#kidding-scrim').hidden = false;
+    setTimeout(() => $('#kidding-move').focus(), 40);
+  });
+}
+function closeKidding(act) {
+  $('#kidding-card').hidden = true;
+  $('#kidding-scrim').hidden = true;
+  if (!kiddingResolve) return;
+  if ($('#kidding-mute').checked) { settings.warnPastDue = false; saveSettings(); }   // 无论选哪个动作，勾了就记住
+  kiddingResolve(act || null);
+  kiddingResolve = null;
+}
+$('#kidding-move').addEventListener('click', () => closeKidding('move'));
+$('#kidding-keep').addEventListener('click', () => closeKidding('keep'));
+$('#kidding-never').addEventListener('click', () => closeKidding(null));
+$('#kidding-x').addEventListener('click', () => closeKidding(null));
+$('#kidding-scrim').addEventListener('click', () => closeKidding(null));
 
 // 修改密码卡片（self=改自己，admin=管理员改任意账号）
 let pwdMode = 'self';
@@ -2526,6 +2578,7 @@ function updateAccountUI() {
   $('#set-account-name').textContent = currentUser.role === 'admin'
     ? `${currentUser.username} · 管理员` : currentUser.username;
   $('#set-admin-panel').hidden = currentUser.role !== 'admin';
+  $('#set-snap-block').hidden = currentUser.role !== 'admin';   // 「自动备份」区块同样只对管理员可见
   $('#set-delete-account').hidden = currentUser.role === 'admin';
 }
 
@@ -2540,9 +2593,8 @@ function bootApp() {
   if (settings.startSort) state.sort = settings.startSort;
   state.tlMode = settings.tlDefault === 'pinned' ? 'pinned' : 'rail';
   loadQuickDraft();
-  $('#sort-select').value = state.sort;
-  $('#qa-priority').value = String(settings.defPriority);
-  applySettings();
+  setSel('#sort-select', state.sort);
+  applySettings();   // 内部用 setSel 同步 #qa-priority 与设置面板的 8 个下拉（原来这里重复赋了一次 #qa-priority）
   setTlMode(state.tlMode);
   if (state.layout === 'calendar') {
     switchLayout('calendar');   // 内部会 refresh
