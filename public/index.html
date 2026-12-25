@@ -411,7 +411,16 @@
   </div>
 
   <div class="set-body">
-    <section class="set-sec">
+    <div class="set-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" class="set-tab" role="tab" data-set-tab="appearance" aria-selected="true">外观</button>
+      <button type="button" class="set-tab" role="tab" data-set-tab="defaults" aria-selected="false">默认值</button>
+      <button type="button" class="set-tab" role="tab" data-set-tab="exam" aria-selected="false">考试</button>
+      <button type="button" class="set-tab" role="tab" data-set-tab="data" aria-selected="false">数据</button>
+      <button type="button" class="set-tab" role="tab" data-set-tab="account" aria-selected="false">账号</button>
+    </div>
+
+    <!-- 外观：含归档动画（原 TASK 组，纯表现层） -->
+    <section class="set-panel" data-set-panel="appearance" role="tabpanel">
       <div class="set-sec-title">APPEARANCE <i>/ 外观</i></div>
       <div class="set-row"><span class="set-label">强调色 ACCENT</span>
         <span class="set-ctl accent-picker" id="set-accent">
@@ -430,10 +439,14 @@
       <label class="set-row"><span class="set-label">悬停自动展开 HOVER</span>
         <span class="set-ctl"><input type="checkbox" id="set-hover" style="width:auto"></span>
       </label>
+      <label class="set-row"><span class="set-label">归档动画 ANIMATION</span>
+        <span class="set-ctl"><input type="checkbox" id="set-anim" style="width:auto"></span>
+      </label>
     </section>
 
-    <section class="set-sec">
-      <div class="set-sec-title">DEFAULTS <i>/ 启动</i></div>
+    <!-- 默认值：合并原 DEFAULTS 与 TASK 两组（启动项 + 新建默认值） -->
+    <section class="set-panel" data-set-panel="defaults" role="tabpanel" hidden>
+      <div class="set-sec-title">DEFAULTS <i>/ 默认值</i></div>
       <label class="set-row"><span class="set-label">启动视图 VIEW</span>
         <select class="set-ctl" id="set-view">
           <option value="">记住上次</option>
@@ -455,23 +468,17 @@
           <option value="manual">手动拖拽</option>
         </select>
       </label>
-    </section>
-
-    <section class="set-sec">
-      <div class="set-sec-title">TASK <i>/ 任务</i></div>
       <label class="set-row"><span class="set-label">默认优先级 PRIORITY</span>
         <select class="set-ctl" id="set-pri"><option value="1">P1 高</option><option value="2">P2 中</option><option value="3">P3 低</option></select>
       </label>
       <label class="set-row"><span class="set-label">撤销提示时长 UNDO</span>
         <select class="set-ctl" id="set-undo"><option value="3000">3 秒</option><option value="5000">5 秒</option><option value="8000">8 秒</option></select>
       </label>
-      <label class="set-row"><span class="set-label">归档动画 ANIMATION</span>
-        <span class="set-ctl"><input type="checkbox" id="set-anim" style="width:auto"></span>
-      </label>
     </section>
 
-    <section class="set-sec">
-      <div class="set-sec-title">EXAM <i>/ 考试默认值</i></div>
+    <!-- 考试：含学期设置入口（原 DATA 组，服务于考试模块） -->
+    <section class="set-panel" data-set-panel="exam" role="tabpanel" hidden>
+      <div class="set-sec-title">EXAM <i>/ 考试</i></div>
       <label class="set-row"><span class="set-label">默认时长(分) DURATION</span>
         <input type="number" class="set-ctl" id="set-exam-dur" min="10" max="600" step="5" style="width:100px"></label>
       <label class="set-row"><span class="set-label">默认提前到场(分) ARRIVE</span>
@@ -479,12 +486,15 @@
       <label class="set-row"><span class="set-label">删除考试默认 DELETE</span>
         <select class="set-ctl" id="set-exam-del"><option value="both">连带关联任务</option><option value="only">仅删考试，保留任务</option></select>
       </label>
+      <div class="set-links" style="margin-top:4px">
+        <button type="button" class="btn-line" id="set-goto-sem">学期设置</button>
+      </div>
     </section>
 
-    <section class="set-sec">
-      <div class="set-sec-title">DATA <i>/ 数据管理</i></div>
+    <!-- 数据：JSON 导入导出 + 自动备份快照 -->
+    <section class="set-panel" data-set-panel="data" role="tabpanel" hidden>
+      <div class="set-sec-title">DATA <i>/ 数据</i></div>
       <div class="set-links">
-        <button type="button" class="btn-line" id="set-goto-sem">学期设置</button>
         <button type="button" class="btn-line" id="set-goto-tag">标签管理</button>
         <button type="button" class="btn-line" id="set-goto-opt">校区/院系字典</button>
         <button type="button" class="btn-line" id="set-export">导出备份 JSON</button>
@@ -492,10 +502,7 @@
         <input type="file" id="set-import-file" accept="application/json,.json" hidden>
       </div>
       <div class="tag-card-hint">导入会用备份【覆盖当前全部数据】，建议先导出留底</div>
-    </section>
-
-    <section class="set-sec">
-      <div class="set-sec-title">SNAPSHOTS <i>/ 自动备份</i></div>
+      <div class="set-sec-title set-sec-title--sub">SNAPSHOTS <i>/ 自动备份</i></div>
       <div class="set-links">
         <button type="button" class="btn-line" id="set-backup-now">立即备份 .db</button>
       </div>
@@ -503,7 +510,8 @@
       <div class="tag-card-hint">每天自动整库快照并保留 7 天；「恢复」只覆盖当前账号的数据，并会先给现有数据留一份安全快照</div>
     </section>
 
-    <section class="set-sec">
+    <!-- 账号 -->
+    <section class="set-panel" data-set-panel="account" role="tabpanel" hidden>
       <div class="set-sec-title">ACCOUNT <i>/ 账号</i></div>
       <div class="set-row"><span class="set-label">当前账号</span><span class="set-ctl" id="set-account-name">—</span></div>
       <div class="set-links">
@@ -515,11 +523,11 @@
       </div>
     </section>
 
-    <section class="set-sec">
-      <div class="set-sec-title">ABOUT <i>/ 关于</i></div>
-      <p class="set-about">数据存于本机 <code>data/tasks.db</code> · 支持登录/注册 · v1.0.0<br>偏好设置仅保存在此浏览器（localStorage）。</p>
-      <button type="button" class="btn-line danger" id="set-reset">重置所有偏好</button>
-    </section>
+    <!-- 关于：原独立一节，改为常驻页脚，任何标签下可见 -->
+    <div class="set-foot">
+      <span>数据存于本机 <code>data/tasks.db</code> · 支持登录/注册 · v1.0.0 · 偏好仅存于此浏览器</span>
+      <button type="button" class="txt-btn" id="set-reset">重置所有偏好</button>
+    </div>
   </div>
 </div>
 

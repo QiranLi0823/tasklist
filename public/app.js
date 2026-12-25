@@ -1977,6 +1977,7 @@ const settings = {
   examDuration: 110,      // 考试默认时长（分）
   examArrive: 20,         // 考试默认提前到场（分）
   examDelTask: 'both',    // 删除考试默认：both=连带任务 | only=仅删考试
+  lastTab: 'appearance',  // 设置面板上次停留的标签（appearance|defaults|exam|data|account）
 };
 
 function loadSettings() {
@@ -2012,9 +2013,21 @@ function applySettings() {
   $('#set-exam-del').value = settings.examDelTask;
 }
 
+// 切换设置面板标签：.set-tab[data-set-tab] 与 .set-panel[data-set-panel] 按同名配对
+function setSetTab(name) {
+  const tabs = Array.from(document.querySelectorAll('.set-tab'));
+  if (!tabs.length) return;
+  const target = tabs.some((t) => t.dataset.setTab === name) ? name : 'appearance';
+  if (settings.lastTab !== target) { settings.lastTab = target; saveSettings(); }
+  tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.setTab === target)));
+  document.querySelectorAll('.set-panel')
+    .forEach((p) => { p.hidden = p.dataset.setPanel !== target; });
+}
+
 let setLastFocus = null;
 function openSettings() {
   applySettings();
+  setSetTab(settings.lastTab);
   setLastFocus = document.activeElement;
   $('#set-card').hidden = false;
   $('#set-scrim').hidden = false;
@@ -2118,6 +2131,22 @@ $('#set-exam-arrive').addEventListener('change', (e) => {
   e.target.value = settings.examArrive; saveSettings();
 });
 $('#set-exam-del').addEventListener('change', (e) => { settings.examDelTask = e.target.value === 'only' ? 'only' : 'both'; saveSettings(); });
+
+// 设置面板标签栏：点击切换，方向键左右移动焦点
+$('.set-tabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('.set-tab');
+  if (tab) setSetTab(tab.dataset.setTab);
+});
+$('.set-tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const tabs = Array.from(document.querySelectorAll('.set-tab'));
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const n = e.key === 'ArrowRight' ? (i + 1) % tabs.length : (i - 1 + tabs.length) % tabs.length;
+  tabs[n].focus();
+  setSetTab(tabs[n].dataset.setTab);
+});
 
 // 数据管理入口：先关设置卡，再打开对应卡片
 $('#set-goto-sem').addEventListener('click', () => { closeSettings(); openSemCard(); });

@@ -291,8 +291,27 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 
 /* ═══════════ 设置卡片 ═══════════ */
 
-.settings-card { width: min(460px, calc(100vw - 32px)); }
-.set-body { display: flex; flex-direction: column; gap: 20px; }
+.settings-card { width: min(460px, calc(100vw - 32px)); max-height: min(70vh, 560px); }
+.set-body { display: flex; flex-direction: column; gap: 16px; }
+/* 标签栏：8 个堆叠分组收进 5 个标签，激活态用 2px 强调色下划线 */
+.set-tabs {
+  display: flex; gap: 2px;
+  margin: -4px -4px 0; padding: 0 2px;
+  border-bottom: 1px solid var(--rule);
+}
+.set-tab {
+  flex: 1 1 auto; min-width: 0;
+  background: none; border: none; border-bottom: 2px solid transparent;
+  margin-bottom: -1px; padding: 10px 6px 9px;
+  font: inherit; font-size: 13px; font-weight: 600; letter-spacing: .06em;
+  color: var(--faint); white-space: nowrap;
+  cursor: pointer; transition: color 100ms ease;
+}
+.set-tab:hover { color: var(--ink); }
+.set-tab[aria-selected="true"] { color: var(--signal); border-bottom-color: var(--signal); }
+.set-tab:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+/* 面板：min-height 让切换标签时卡片高度不跳 */
+.set-panel { display: flex; flex-direction: column; gap: 11px; min-height: 268px; }
 .set-sec { display: flex; flex-direction: column; gap: 11px; }
 .set-sec-title {
   font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase;
@@ -300,10 +319,15 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   border-bottom: 1px solid var(--rule);
 }
 .set-sec-title i { font-style: normal; color: var(--gray); letter-spacing: .06em; font-weight: 600; }
+.set-sec-title--sub { margin-top: 6px; }
 .set-row { display: flex; align-items: center; gap: 12px; }
-.set-label { font-size: 12.5px; color: var(--gray); flex: 1; min-width: 0; letter-spacing: .02em; }
+.set-label {
+  font-size: 12.5px; color: var(--gray); flex: 1; min-width: 0; letter-spacing: .02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .set-ctl { flex-shrink: 0; }
 select.set-ctl { width: 148px; padding: 7px 9px; font-size: 12.5px; }
+input[type="number"].set-ctl { width: 100px; padding: 7px 9px; font-size: 12.5px; }
 .accent-picker { display: flex; gap: 8px; }
 .accent-dot {
   width: 22px; height: 22px; padding: 0;
@@ -316,7 +340,15 @@ select.set-ctl { width: 148px; padding: 7px 9px; font-size: 12.5px; }
 .set-links .btn-line { padding: 8px 14px; font-size: 11px; letter-spacing: .08em; }
 .set-about { font-size: 11px; color: var(--faint); line-height: 1.8; }
 .set-about code { background: var(--wash); padding: 1px 5px; font-size: 11px; }
-#set-reset { align-self: flex-start; margin-top: 2px; }
+/* 常驻页脚：原「关于」一节压缩成一行，任何标签下都可见 */
+.set-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-top: 1px solid var(--rule); padding-top: 12px;
+  font-size: 11px; color: var(--faint); line-height: 1.6;
+}
+.set-foot code { background: var(--wash); padding: 1px 5px; font-size: 11px; }
+.set-foot .txt-btn { color: var(--signal); flex: 0 0 auto; }
+.set-foot .txt-btn:hover { color: var(--ink); }
 
 /* 紧凑密度 */
 body.density-compact { font-size: 13px; }
@@ -1209,6 +1241,7 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
 .ex-week-hint { font-size: 11px; }
 .sem-preview { font-size: 12px; }
 .set-sec-title { font-size: 12px; }
+.set-tab { font-size: 12px; }
 .set-links .btn-line { font-size: 12px; }
 .set-about { font-size: 12px; }
 .tl-task { font-size: 12px; }
@@ -1352,6 +1385,9 @@ body.reduce-anim * { transition-duration: 1ms !important; animation-duration: 1m
   .set-row { flex-direction: column; align-items: stretch; gap: 6px; }   /* 设置行堆叠 */
   .set-ctl, select.set-ctl { width: 100%; }
   .set-row .accent-picker { justify-content: flex-start; }
+  .set-tabs { overflow-x: auto; scrollbar-width: none; }   /* 窄屏标签栏横向滚动 */
+  .set-tab { flex: 0 0 auto; padding: 10px 12px 9px; }
+  .set-foot { flex-direction: column; align-items: flex-start; gap: 6px; }
   .sem-add { grid-template-columns: 1fr; }
   .row-meta { font-size: 9px; }
 }
