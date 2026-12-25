@@ -150,6 +150,7 @@ async function refresh() {
   $('#tag-list').innerHTML = allTags.map((t) => `<option value="${escapeHtml(t)}">`).join('');
   $('#qa-tag').value = allTags.includes(qaTag) ? qaTag : '';
   $('#qa-priority').value = qaPri || String(settings.defPriority);
+  if (window.XSel) { XSel.refresh($('#qa-tag')); XSel.refresh($('#qa-priority')); }   // options 被重写，刷新自定义下拉
   if (pendingQa) {
     if (pendingQa.tag && allTags.includes(pendingQa.tag)) $('#qa-tag').value = pendingQa.tag;
     if (pendingQa.priority) $('#qa-priority').value = pendingQa.priority;
@@ -237,6 +238,7 @@ function openTagManager() {
 }
 
 function closeTagManager() {
+  if (window.XSel) XSel.close();
   $('#tag-card').hidden = true;
   $('#tag-scrim').hidden = true;
   refresh().catch((err) => alert(err.message));
@@ -1288,6 +1290,7 @@ function fillOptionSelects() {
     $(sel).innerHTML = '<option value="">未选择</option>' +
       names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
     if (names.includes(cur)) $(sel).value = cur;
+    if (window.XSel) XSel.refresh(sel);   // options 变了，同步自定义下拉的列表
   }
 }
 
@@ -1340,10 +1343,12 @@ async function openExamForm(id) {
   updateExWeekHint();
   $('#exam-card').hidden = false;
   $('#exam-scrim').hidden = false;
+  if (window.XSel) XSel.enhance($('#exam-card'));   // 卡片此前隐藏时可能未被升级，这里补上
   $('#ex-subject').focus();
 }
 
 function closeExamForm() {
+  if (window.XSel) XSel.close();
   $('#exam-card').hidden = true;
   $('#exam-scrim').hidden = true;
 }
@@ -1427,6 +1432,7 @@ $('#ex-delete').addEventListener('click', () => {
 });
 
 function closeExdel() {
+  if (window.XSel) XSel.close();
   $('#exdel-card').hidden = true;
   $('#exdel-scrim').hidden = true;
   deletingExam = null;
@@ -1486,6 +1492,7 @@ $('#opt-kind').addEventListener('click', async (e) => {
 });
 
 function closeOptManager() {
+  if (window.XSel) XSel.close();
   $('#opt-card').hidden = true;
   $('#opt-scrim').hidden = true;
   fillOptionSelects();
@@ -1620,6 +1627,7 @@ function openSemCard() {
 }
 
 function closeSemCard() {
+  if (window.XSel) XSel.close();
   $('#sem-card').hidden = true;
   $('#sem-scrim').hidden = true;
   refresh().catch((err) => alert(err.message));
@@ -2038,6 +2046,8 @@ function openSettings() {
   loadBackups();   // 异步填充快照列表，不阻塞面板打开
 }
 function closeSettings() {
+  if (window.XSel) XSel.close();
+  closeSnapCard();
   $('#set-card').hidden = true;
   $('#set-scrim').hidden = true;
   if (setLastFocus && document.contains(setLastFocus)) setLastFocus.focus();
@@ -2246,7 +2256,7 @@ $('#snap-note').addEventListener('keydown', (e) => {
 $('#snap-restore').addEventListener('click', () => restoreBackup());
 $('#snap-delete').addEventListener('click', deleteBackup);
 // 关设置卡时一并关掉快照浮层，避免留下一个孤立的浮层
-const closeSettingsAll = () => { closeSnapCard(); closeSettings(); };
+const closeSettingsAll = () => closeSettings();
 $('#set-card-close').removeEventListener('click', closeSettings);
 $('#set-card-close').addEventListener('click', closeSettingsAll);
 $('#set-scrim').removeEventListener('click', closeSettings);
@@ -2349,6 +2359,7 @@ function openPwdAdmin(id, name) {
   setTimeout(() => $('#pwd-input').focus(), 40);
 }
 function closePwdModal() {
+  if (window.XSel) XSel.close();
   $('#pwd-card').hidden = true;
   $('#pwd-scrim').hidden = true;
   pwdTargetId = null;
@@ -2445,6 +2456,7 @@ $('#set-clear-data').addEventListener('click', async () => {
 
 // 管理员：账号管理与邀请码
 function closeAdminPanel() {
+  if (window.XSel) XSel.close();
   $('#admin-card').hidden = true;
   $('#admin-scrim').hidden = true;
 }
