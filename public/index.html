@@ -506,18 +506,7 @@
       <div class="bk-bar">
         <button type="button" class="btn-line" id="set-backup-now">立即备份 .db</button>
         <select class="bk-select" id="backup-select" aria-label="选择快照"></select>
-      </div>
-      <div class="bk-detail" id="backup-detail" hidden>
-        <div class="bk-meta tabular" id="backup-meta"></div>
-        <div class="bk-note-row">
-          <input type="text" id="backup-note" maxlength="200" placeholder="给这份快照写个备注（可选）">
-          <button type="button" class="txt-btn" id="backup-note-save">保存备注</button>
-        </div>
-        <div class="set-links">
-          <a class="btn-line" id="backup-download" href="#" download>下载</a>
-          <button type="button" class="btn-line" id="backup-restore">恢复</button>
-          <button type="button" class="btn-line danger" id="backup-delete">删除</button>
-        </div>
+        <button type="button" class="btn-line" id="backup-open">查看</button>
       </div>
       <div class="tag-card-hint">每 6 小时整库快照并保留 7 份；「恢复」只覆盖当前账号的数据，并会先给现有数据留一份安全快照</div>
     </section>
@@ -540,6 +529,25 @@
       <span>数据存于本机 <code>data/tasks.db</code> · 支持登录/注册 · v1.0.0 · 偏好仅存于此浏览器</span>
       <button type="button" class="txt-btn" id="set-reset">重置所有偏好</button>
     </div>
+  </div>
+</div>
+
+<!-- ═══════════ 快照详情浮层：从设置卡的快照下拉点开，盖在设置卡之上 ═══════════ -->
+<div class="snap-card" id="snap-card" hidden role="dialog" aria-modal="true" aria-label="快照详情">
+  <div class="snap-head">
+    <span id="snap-title" class="tabular">—</span>
+    <button type="button" class="icon-btn" id="snap-close" aria-label="关闭">✕</button>
+  </div>
+  <label class="snap-label" for="snap-note">备注 NOTE</label>
+  <input type="text" id="snap-note" maxlength="200" placeholder="给这份快照写个备注（可选）">
+  <div class="snap-acts">
+    <button type="button" class="txt-btn" id="snap-save">保存</button>
+    <span class="snap-sep"></span>
+    <a class="txt-btn" id="snap-download" href="#" download>下载</a>
+    <span class="snap-sep"></span>
+    <button type="button" class="txt-btn" id="snap-restore">恢复</button>
+    <span class="snap-sep"></span>
+    <button type="button" class="btn-danger" id="snap-delete">删除</button>
   </div>
 </div>
 

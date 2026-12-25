@@ -706,6 +706,7 @@ document.addEventListener('keydown', (e) => {
   // Esc：Inspector → 字典卡片 → 学期卡片 → 考试卡片 → 删除选择 → 标签卡片 → 当天卡片 → 时间线浮层
   if (e.key === 'Escape') {
     if (!$('#confirm-card').hidden) { closeConfirmCard(false); return; }
+    if (!$('#snap-card').hidden) { closeSnapCard(); return; }   // 快照浮层盖在设置卡上，先关它
     if (!$('#pwd-card').hidden) { closePwdModal(); return; }
     if (!$('#admin-card').hidden) { closeAdminPanel(); return; }
     if (!$('#inspector').hidden) closeInspector();
@@ -2061,10 +2062,11 @@ async function exportBackup() {
   } catch (err) { alert('导出失败: ' + err.message); }
 }
 
-// ── 整库快照（P1.3 自动备份）：下拉选择 / 手动备份 / 备注 / 下载 / 恢复 / 删除 ──
+// ── 整库快照（P1.3 自动备份）：下拉选一份 → 浮层里改备注 / 下载 / 恢复 / 删除 ──
 
 let backupList = [];          // 最近一次拉到的快照列表（按 mtime 倒序）
 let backupSel = '';           // 当前选中的快照文件名
+let snapLastFocus = null;     // 打开浮层前的焦点，关闭时归还
 
 async function loadBackups() {
   try {
@@ -2077,34 +2079,50 @@ function renderBackups(list) {
   const sel = $('#backup-select');
   if (!sel) return;
   sel.innerHTML = backupList.length
-    ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${(b.size / 1024).toFixed(1)} KB</option>`).join('')
+    ? backupList.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.label)} · ${(b.size / 1024).toFixed(1)} KB${b.note ? ' · ' + escapeHtml(b.note) : ''}</option>`).join('')
     : '<option value="">暂无快照，点「立即备份 .db」生成第一份</option>';
   sel.disabled = !backupList.length;
+  $('#backup-open').disabled = !backupList.length;
   // 尽量保持原选中项，否则选最新的一份
   if (!backupList.some((b) => b.name === backupSel)) backupSel = backupList.length ? backupList[0].name : '';
   sel.value = backupSel;
-  renderBackupDetail();
+  if (!$('#snap-card').hidden) renderSnapCard();   // 浮层开着时同步刷新内容
 }
 
 function currentBackup() {
   return backupList.find((b) => b.name === backupSel) || null;
 }
 
-function renderBackupDetail() {
-  const box = $('#backup-detail');
+// 把选中快照的内容写进浮层（不控制开合）
+function renderSnapCard() {
   const b = currentBackup();
-  box.hidden = !b;
-  if (!b) return;
-  $('#backup-meta').innerHTML = `<b>${escapeHtml(b.label)}</b> · ${(b.size / 1024).toFixed(1)} KB`
-    + (b.note ? ` · 备注：${escapeHtml(b.note)}` : '');
-  const note = $('#backup-note');
+  if (!b) { closeSnapCard(); return; }
+  $('#snap-title').textContent = `${b.label} · ${(b.size / 1024).toFixed(1)} KB`;
+  const note = $('#snap-note');
   if (document.activeElement !== note) note.value = b.note || '';
-  $('#backup-download').href = `/api/backups/${encodeURIComponent(b.name)}`;
+  $('#snap-download').href = `/api/backups/${encodeURIComponent(b.name)}`;
+}
+
+function openSnapCard() {
+  if (!currentBackup()) return;
+  renderSnapCard();
+  snapLastFocus = document.activeElement;
+  $('#snap-card').hidden = false;
+  $('#snap-close').focus();
+}
+
+function closeSnapCard() {
+  const card = $('#snap-card');
+  if (card.hidden) return;
+  card.hidden = true;
+  if (snapLastFocus && document.contains(snapLastFocus)) snapLastFocus.focus();
+  snapLastFocus = null;
 }
 
 function selectBackup(name) {
   backupSel = String(name || '');
-  renderBackupDetail();
+  renderBackups(backupList);   // 刷新选中态，浮层开着则一并更新
+  if (backupSel) openSnapCard();
 }
 
 async function backupNow() {
@@ -2112,21 +2130,22 @@ async function backupNow() {
     const r = await api('/api/backups', { method: 'POST' });
     showToast(`已备份 ${r.name}`);
     await loadBackups();
-    selectBackup(r.name);
-    const note = $('#backup-note');
-    if (note) note.focus();   // 新快照通常紧接着要写备注，直接把光标递过去
+    backupSel = r.name;
+    renderBackups(backupList);
+    openSnapCard();            // 新快照通常紧接着要写备注，直接把浮层打开
+    $('#snap-note').focus();
   } catch (err) { alert('备份失败: ' + err.message); }
 }
 
 async function saveBackupNote() {
   const b = currentBackup();
   if (!b) return;
-  const v = $('#backup-note').value.trim();
+  const v = $('#snap-note').value.trim();
   if (v === (b.note || '')) return;
   try {
     const r = await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'PUT', body: JSON.stringify({ note: v }) });
     b.note = r.note;
-    renderBackupDetail();
+    renderBackups(backupList);   // 下拉里的文字也要跟着带上备注
     showToast('备注已保存');
   } catch (err) { alert('保存备注失败: ' + err.message); }
 }
@@ -2138,6 +2157,7 @@ async function deleteBackup() {
   try {
     await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'DELETE' });
     showToast(`已删除 ${b.label}`);
+    closeSnapCard();
     await loadBackups();
   } catch (err) { alert('删除失败: ' + err.message); }
 }
@@ -2145,12 +2165,14 @@ async function deleteBackup() {
 async function restoreBackup(name) {
   const target = name || backupSel;
   if (!target) return;
-  if (!(await confirmCard('恢复数据', `用 ${backupLabelOf(target)} 覆盖当前账号的全部数据？现有数据会先存为一份安全快照`))) return;
+  const label = backupLabelOf(target);
+  if (!(await confirmCard('恢复数据', `用 ${label} 覆盖当前账号的全部数据？现有数据会先存为一份安全快照`))) return;
   try {
     await api(`/api/backups/${encodeURIComponent(target)}/restore`, { method: 'POST' });
+    closeSnapCard();
     await refresh();
     await loadBackups();
-    showToast(`已从 ${backupLabelOf(target)} 恢复`);
+    showToast(`已从 ${label} 恢复`);
   } catch (err) { alert('恢复失败: ' + err.message); }
 }
 
@@ -2214,14 +2236,21 @@ $('#set-goto-opt').addEventListener('click', () => { closeSettings(); openOptMan
 $('#set-export').addEventListener('click', exportBackup);
 $('#set-backup-now').addEventListener('click', backupNow);
 $('#backup-select').addEventListener('change', (e) => selectBackup(e.target.value));
-$('#backup-note-save').addEventListener('click', saveBackupNote);
-// 回车即保存，失焦也保存（和输入框改备注的常见直觉一致）
-$('#backup-note').addEventListener('keydown', (e) => {
+$('#backup-open').addEventListener('click', openSnapCard);
+$('#snap-close').addEventListener('click', closeSnapCard);
+$('#snap-save').addEventListener('click', saveBackupNote);
+// 回车即保存（和「改完就走」的直觉一致）
+$('#snap-note').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); saveBackupNote(); }
 });
-$('#backup-note').addEventListener('blur', saveBackupNote);
-$('#backup-restore').addEventListener('click', () => restoreBackup());
-$('#backup-delete').addEventListener('click', deleteBackup);
+$('#snap-restore').addEventListener('click', () => restoreBackup());
+$('#snap-delete').addEventListener('click', deleteBackup);
+// 关设置卡时一并关掉快照浮层，避免留下一个孤立的浮层
+const closeSettingsAll = () => { closeSnapCard(); closeSettings(); };
+$('#set-card-close').removeEventListener('click', closeSettings);
+$('#set-card-close').addEventListener('click', closeSettingsAll);
+$('#set-scrim').removeEventListener('click', closeSettings);
+$('#set-scrim').addEventListener('click', closeSettingsAll);
 $('#set-import').addEventListener('click', () => $('#set-import-file').click());
 $('#set-import-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];

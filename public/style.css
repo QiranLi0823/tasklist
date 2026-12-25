@@ -350,7 +350,7 @@ input[type="number"].set-ctl { width: 100px; padding: 7px 9px; font-size: 12.5px
 .set-foot .txt-btn { color: var(--signal); flex: 0 0 auto; }
 .set-foot .txt-btn:hover { color: var(--ink); }
 
-/* 快照选择器：N 份快照收进一个下拉，选中后才展开下载/恢复/删除 */
+/* 快照选择器：N 份快照收进一个下拉，选中后弹出详情浮层 */
 .bk-bar { display: flex; align-items: center; gap: 8px; }
 .bk-bar .btn-line { flex: 0 0 auto; }
 .bk-select {
@@ -361,13 +361,46 @@ input[type="number"].set-ctl { width: 100px; padding: 7px 9px; font-size: 12.5px
   font-variant-numeric: tabular-nums;
 }
 .bk-select:disabled { color: var(--faint); background: var(--wash); }
-.bk-detail { display: flex; flex-direction: column; gap: 10px; padding-left: 2px; }
-.bk-meta { font-size: 11.5px; color: var(--gray); letter-spacing: .04em; }
-.bk-meta b { color: var(--ink); font-weight: 700; }
-.bk-note-row { display: flex; align-items: center; gap: 8px; }
-.bk-note-row input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; padding: 7px 9px; }
-.bk-note-row .txt-btn { flex: 0 0 auto; color: var(--signal); }
-.bk-note-row .txt-btn:hover { color: var(--ink); }
+
+/* 快照详情浮层：盖在设置卡之上，改的是「选中的那一份」 */
+.snap-card {
+  position: fixed; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100vw - 32px));
+  background: var(--paper);
+  border: 2px solid var(--heavy);
+  box-shadow: 8px 8px 0 var(--rule);
+  padding: 14px 16px 15px;
+  z-index: 281;                       /* 高于 .tag-card(261) 与设置卡 */
+  animation: card-in 160ms ease;
+}
+.snap-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border-bottom: 1px solid var(--rule); padding-bottom: 9px; margin-bottom: 11px;
+}
+.snap-head span {
+  font-size: 12px; font-weight: 800; letter-spacing: .1em; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.snap-label {
+  display: block; margin-bottom: 6px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint);
+}
+.snap-card input { width: 100%; font-size: 12.5px; padding: 7px 9px; }
+.snap-acts { display: flex; align-items: center; gap: 2px; margin-top: 13px; }
+.snap-acts > * { flex: 0 0 auto; }
+.snap-acts .txt-btn { flex: 1 1 auto; text-align: center; }
+.snap-sep { width: 1px; height: 14px; background: var(--rule); }
+/* 危险动作：实心红描边，和一排蓝色文字按钮区分开 */
+.btn-danger {
+  flex: 1 1 auto;
+  background: var(--danger-tint); border: 1px solid var(--danger);
+  color: var(--danger);
+  font: inherit; font-size: 11px; font-weight: 700; letter-spacing: .1em;
+  text-transform: uppercase; padding: 5px 10px;
+  cursor: pointer; transition: background 100ms ease, color 100ms ease;
+}
+.btn-danger:hover { background: var(--danger); color: var(--paper); }
 
 /* 紧凑密度 */
 body.density-compact { font-size: 13px; }
