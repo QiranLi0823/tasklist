@@ -1,6 +1,6 @@
 # TASKLIST 迭代路线图（ROADMAP）
 
-> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `5860bfd`（main）
+> **当前版本** v1.0.0 ｜ **文档更新** 2026-12-25 ｜ **代码基线** `f937946`（main）
 > 本文件用于记录后续迭代计划与完成进度。每完成一项，把 `[ ]` 改成 `[x]` 并在文末「已完成记录」补一行。
 
 ---
@@ -10,7 +10,7 @@
 | 阶段 | 范围 | 条目 | 已完成 | 进度 | 状态 |
 |---|---|---:|---:|---:|---|
 | P0 | 缺陷修复（数据正确性） | 6 | 6 | 100% | ✅ 已完成 2026-12-24 |
-| P1 | 工程护栏 + 高杠杆改造 | 6 | 3 | 50% | 🔧 进行中 |
+| P1 | 工程护栏 + 高杠杆改造 | 6 | 4 | 67% | 🔧 进行中 |
 | P2 | 结构性还债 | 5 | 0 | 0% | ⏳ 未开始 |
 | P3 | 产品功能 | 7 | 0 | 0% | ⏳ 未开始 |
 
@@ -117,12 +117,19 @@
 - 请求数：每次刷新 **6 → 1**；搜索时每敲一次（250ms debounce）也是 **6 → 1**。
 - 结果：`npm test` **42 个用例全绿**（原 39 + 新增 3）。
 
-### 2.3 自动备份 `S`
+### 2.3 自动备份 `S` ✅ 已完成 2026-12-25
 
-- [ ] 每日定时 `db.backup()` 或 cron 拷贝到 `data/backups/`，保留 7 天
-- [ ] 设置面板增加「备份列表 / 恢复」入口
+- [x] 每日定时 `db.backup()` 到 `data/backups/`，保留 7 天
+- [x] 设置面板增加「备份列表 / 恢复」入口
 
-**理由：** 目前只有手点「导出 JSON」，`data/tasks.db` 一旦损坏全靠运气。
+**实现要点：**
+- 快照用 `db.backup()`（SQLite 在线备份 API）而不是 `fs` 拷贝——WAL 模式下直接拷 `.db` 会漏掉 `-wal` 里尚未落盘的数据。
+- 命名 `tasks-YYYY-MM-DD.db`；启动时补一份，之后每 6 小时检查一次（跨天才新建）。保留份数与检查间隔可用 `BACKUP_KEEP` / `BACKUP_INTERVAL_HOURS` 覆盖，默认 7 份 / 6 小时。
+- 接口：`GET /api/backups`、`POST /api/backups`（手动一次）、`GET /api/backups/:name`（下载）、`POST /api/backups/:name/restore`（恢复）。文件名走白名单正则，顺带挡住路径穿越。
+- **恢复的语义**：快照是整库的，但恢复按「当前账号」进行——从 `.db` 里取出属于当前用户的行，走与 JSON 导入完全相同的那条路径（`POST /api/import` 的事务体抽成 `importPayload` 供两端共用），不引入第二套导入逻辑；同时兼容旧 schema 的快照（没有 `task_tags` 表时退回读 `tasks.tag`）。
+- 恢复前先用带 `HHMMSS` 的文件名给当前状态留一份留底快照——既不会盖掉被恢复的那份，也留了回退余地。
+- 定时器 `unref()` 且只在 `require.main` 时启动，测试 `require('../server.js')` 不会多出后台任务。
+- 结果：`npm test` **46 个用例全绿**（新增 2 个 `[P1.3]`：快照→列表→下载→恢复全链路，以及 400/404/401）。
 
 ### 2.4 PWA 化 `S`
 
@@ -246,6 +253,7 @@
 | 2026-12-24 | P1.1 | 后端测试 + CI：39 个用例（15 单元 + 24 接口）全绿，含 P0 回归；server.js 加 module.exports，新增 GitHub Actions 矩阵流水线 | `a4bf63e` |
 | 2026-12-25 | P1.2 | `/api/bootstrap` 聚合接口：单次请求返回 list/tasks/trash/tags/options/semesters/exams，前端 `refresh()` 请求数 6 → 1；查询逻辑抽成 `taskQuery` 等函数供两端共用；新增 3 个用例，42 个全绿 | `89c78b6` |
 | 2026-12-25 | P1.5 | 多标签改造：`tasks.tag` 单值 → `task_tags` 关联表，API 契约改为 `tags` 数组（旧 `tag` 字段仍兼容）；顺带完成 1.3 推迟的 `exams.task_id` 外键 + 全局 `foreign_keys = ON`；真实库副本实测无损迁移，44 个用例全绿 | `5860bfd` |
+| 2026-12-25 | P1.3 | 自动备份：`db.backup()` 每日整库快照存 `data/backups/`（保留 7 份）+ 备份增删查下载接口 + 设置面板快照区块；恢复复用 `importPayload`，按当前账号覆盖并先留底 | `f937946` |
 
 ---
 
@@ -263,12 +271,12 @@
 
 | 文件 | 行数 | 备注 |
 |---|---:|---|
-| `server.js` | 1434 | 47 个路由/中间件，单文件（P0 +42，P1.1 导出 +17，P1.2 聚合接口 +41，P1.5 多标签 +186） |
-| `public/app.js` | 2380 | 100 个函数、125 个 `addEventListener`、71 处 `api()` 调用 |
-| `public/index.html` | 597 | 13 个弹层/抽屉/卡片 |
+| `server.js` | 1550 | 51 个路由/中间件，单文件（P0 +42，P1.1 +17，P1.2 +41，P1.5 +186，P1.3 备份 +116） |
+| `public/app.js` | 2428 | 104 个函数、127 个 `addEventListener`、74 处 `api()` 调用 |
+| `public/index.html` | 606 | 13 个弹层/抽屉/卡片（含新增的设置面板快照区块） |
 | `public/style.css` | 1368 | 编辑部设计系统；4 组媒体查询（900px / 480px / hover:none / prefers-reduced-motion） |
 | `tests/unit.test.js` | 225 | 16 个纯函数用例 |
-| `tests/api.test.js` | 447 | 28 个接口用例（含 P0 六项 + P1.2 三项 + P1.5 一项回归） |
+| `tests/api.test.js` | 482 | 30 个接口用例（含 P0 六项 + P1.2 三项 + P1.5 一项 + P1.3 两项回归） |
 | `.github/workflows/ci.yml` | 28 | push/PR 触发，Node 20.x / 22.x 矩阵 |
 | `ROADMAP.md` | 本文件 | 迭代计划与进度记录 |
-| **合计** | **6743** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
+| **合计** | **6969** | 依赖仅 `express` + `better-sqlite3`，无 devDependency |
