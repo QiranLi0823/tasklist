@@ -377,3 +377,43 @@ test('普通用户不能删除管理员账号', async () => {
   const adminId = users.data.find((u) => u.role === 'admin').id;
   assert.strictEqual((await api(`/api/admin/users/${adminId}`, { method: 'DELETE', cookie: u1 })).status, 403);
 });
+
+// ---------- 聚合接口 /api/bootstrap（P1.2） ----------
+
+test('[P1.2] 聚合接口一次返回 list/tasks/trash/tags/options/semesters/exams，且受账号隔离', async () => {
+  const r = await api('/api/bootstrap?view=all&sort=priority&today=2026-12-25', { cookie: u1 });
+  assert.strictEqual(r.status, 200);
+  for (const k of ['list', 'tasks', 'trash', 'tags', 'options', 'semesters', 'exams']) {
+    assert.ok(Array.isArray(r.data[k]), `${k} 应为数组`);
+  }
+  // list 与直接调 /api/tasks 完全一致：两者共用同一套查询，杜绝两处逻辑漂移
+  assert.deepStrictEqual(r.data.list, await listTasks(u1, 'view=all&sort=priority&today=2026-12-25'));
+  assert.ok(r.data.tasks.every((t) => t.deleted_at === null), 'tasks 不应含垃圾桶内的任务');
+  assert.deepStrictEqual(r.data.trash, await listTasks(u1, 'view=trash'));
+  const adminIds = new Set((await listTasks(adminCookie)).map((t) => t.id));
+  assert.ok(!r.data.tasks.some((t) => adminIds.has(t.id)), '不应混入他人的任务');
+});
+
+test('[P1.2] 聚合接口：view=exams 时 list 为空但 exams 有值；view=trash 时 list 等于 trash', async () => {
+  const exView = await api('/api/bootstrap?view=exams', { cookie: u1 });
+  assert.strictEqual(exView.status, 200);
+  assert.deepStrictEqual(exView.data.list, [], '考试视图由 exams 渲染，list 应为空');
+  assert.ok(exView.data.exams.length > 0, '前面的用例已建过考试');
+
+  const trashView = await api('/api/bootstrap?view=trash', { cookie: u1 });
+  assert.strictEqual(trashView.status, 200);
+  assert.deepStrictEqual(trashView.data.list, trashView.data.trash, '垃圾桶视图下 list 即 trash');
+});
+
+test('[P1.2] 聚合接口：q/tag 只筛 list，tasks 仍是全量；未登录返回 401', async () => {
+  const t = await api('/api/tasks', { method: 'POST', body: { title: '聚合筛选命中项', tag: '聚合标签', priority: 1 }, cookie: u1 });
+  const byQ = await api('/api/bootstrap?view=all&q=' + encodeURIComponent('聚合筛选命中'), { cookie: u1 });
+  assert.strictEqual(byQ.status, 200);
+  assert.deepStrictEqual(byQ.data.list.map((x) => x.id), [t.data.id], 'q 只作用于 list');
+  assert.ok(byQ.data.tasks.length > 1, 'tasks 仍是全量');
+
+  const byTag = await api('/api/bootstrap?view=all&tag=' + encodeURIComponent('聚合标签'), { cookie: u1 });
+  assert.deepStrictEqual(byTag.data.list.map((x) => x.id), [t.data.id], 'tag 只作用于 list');
+
+  assert.strictEqual((await api('/api/bootstrap')).status, 401, '未登录应 401');
+});

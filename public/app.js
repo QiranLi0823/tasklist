@@ -100,7 +100,6 @@ async function api(url, options = {}) {
 
 async function refresh() {
   const seq = ++refreshSeq;
-  const isTrash = state.view === 'trash' && !state.due && !state.q;
   const isExams = state.view === 'exams' && !state.due;
   const params = new URLSearchParams();
   if (state.q) { params.set('view', 'all'); params.set('q', state.q); }
@@ -110,20 +109,16 @@ async function refresh() {
   params.set('sort', state.sort === 'section' ? 'priority' : state.sort);
   params.set('today', todayStr());   // 以浏览器日期为准，避免服务器时区差异导致「今天」漂移
 
-  const [tasksOpt, tags, allTasks, trashTasks, exams, semesters] = await Promise.all([
-    isTrash || isExams ? Promise.resolve(null) : api('/api/tasks?' + params),
-    api('/api/tags'),
-    api('/api/tasks'),
-    api('/api/tasks?view=trash'),
-    api('/api/exams'),
-    api('/api/semesters'),
-  ]);
+  // 单请求拿全：列表 + 全部任务 + 垃圾桶 + 标签 + 字典 + 学期 + 考试
+  // （原先此处并发 6 个接口，搜索时每敲一次都要全部重来）
+  const data = await api('/api/bootstrap?' + params);
   if (seq !== refreshSeq) return;   // 已有更新的刷新在途/完成，丢弃过期响应，避免旧数据覆盖新状态
+  const { list: tasks, tasks: allTasks, trash: trashTasks, tags, exams, semesters, options } = data;
+  if (options) optCache = options;   // 顺带预热字典缓存，考试表单可少一次请求
   latestExams = exams;
   examByTask = {};
   for (const x of exams) if (x.task_id) examByTask[x.task_id] = x;
   latestSemesters = semesters;
-  const tasks = tasksOpt || (isTrash ? trashTasks : []);
   for (const k in taskById) delete taskById[k];   // 重建缓存，清除已彻底删除的任务
   for (const t of allTasks) taskById[t.id] = t;
   for (const t of trashTasks) taskById[t.id] = t;

@@ -437,13 +437,13 @@ app.put('/api/admin/invite', requireAdmin, (req, res) => {
 
 // ═══════════ 任务 ═══════════
 
-// 列表：?view=all|today|week|backlog|done 或 ?status=&due=&tag=&sort=&q=
-app.get('/api/tasks', (req, res) => {
-  const uid = req.user.id;
-  const { status = 'all', tag, due, sort = 'priority', view, q } = req.query;
+// 列表查询：?view=all|today|week|backlog|done|trash 或 ?status=&due=&tag=&sort=&q=&today=
+// GET /api/tasks 与 GET /api/bootstrap 共用同一套查询，避免两处逻辑漂移
+function taskQuery(uid, query = {}) {
+  const { view = 'all', status = 'all', tag, due, sort = 'priority', q } = query;
   const where = ['user_id = @uid'];
   const params = { uid };
-  const today = resolveToday(req);
+  const today = resolveToday({ query });
   const { start: wkStart, end: wkEnd } = weekRange(today);
 
   if (view === 'trash') {
@@ -491,8 +491,10 @@ app.get('/api/tasks', (req, res) => {
   };
   const orderSql = view === 'trash' ? 'deleted_at DESC, id DESC' : (orders[sort] || orders.priority);
   const sql = `SELECT * FROM tasks WHERE ${where.join(' AND ')} ORDER BY ${orderSql}`;
-  res.json(db.prepare(sql).all(params));
-});
+  return db.prepare(sql).all(params);
+}
+
+app.get('/api/tasks', (req, res) => res.json(taskQuery(req.user.id, req.query)));
 
 // 手动排序：按传入 id 顺序重排
 app.post('/api/tasks/reorder', (req, res) => {
@@ -510,9 +512,8 @@ app.post('/api/tasks/reorder', (req, res) => {
 });
 
 // 标签库（含未使用的），附任务计数（不含垃圾桶内任务）
-app.get('/api/tags', (req, res) => {
-  const uid = req.user.id;
-  res.json(db.prepare(`
+function listTags(uid) {
+  return db.prepare(`
     SELECT u.tag AS tag, COALESCE(c.count, 0) AS count FROM (
       SELECT name AS tag FROM tags WHERE user_id = @uid
       UNION SELECT DISTINCT tag FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid
@@ -520,8 +521,10 @@ app.get('/api/tags', (req, res) => {
     LEFT JOIN (SELECT tag, COUNT(*) AS count FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid GROUP BY tag) c
       ON c.tag = u.tag
     ORDER BY u.tag
-  `).all({ uid }));
-});
+  `).all({ uid });
+}
+
+app.get('/api/tags', (req, res) => res.json(listTags(req.user.id)));
 
 function validTagName(name) {
   return typeof name === 'string' && name.trim() && name.trim().length <= 50;
@@ -802,13 +805,13 @@ function validateExam(b, partial) {
 }
 
 // 列表（?view=trash 取垃圾桶）
-app.get('/api/exams', (req, res) => {
-  const uid = req.user.id;
-  const sql = req.query.view === 'trash'
+function listExams(uid, view) {
+  return db.prepare(view === 'trash'
     ? `SELECT * FROM exams WHERE user_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`
-    : `SELECT * FROM exams WHERE user_id = ? AND deleted_at IS NULL ORDER BY exam_date ASC, start_time ASC, id ASC`;
-  res.json(db.prepare(sql).all(uid));
-});
+    : `SELECT * FROM exams WHERE user_id = ? AND deleted_at IS NULL ORDER BY exam_date ASC, start_time ASC, id ASC`).all(uid);
+}
+
+app.get('/api/exams', (req, res) => res.json(listExams(req.user.id, req.query.view)));
 
 // 新建考试（自动同步生成监考任务）
 app.post('/api/exams', (req, res) => {
@@ -934,12 +937,7 @@ app.delete('/api/exams-trash', (req, res) => {
 
 // ═══════════ 字典（校区 / 开课院系） ═══════════
 
-app.get('/api/options', (req, res) => {
-  const uid = req.user.id;
-  const kind = req.query.kind;
-  if (kind && !['campus', 'department'].includes(kind)) {
-    return res.status(400).json({ error: 'kind 须为 campus/department' });
-  }
+function listOptions(uid, kind) {
   const sql = `
     SELECT o.kind, o.name, (
       SELECT COUNT(*) FROM exams e
@@ -949,7 +947,15 @@ app.get('/api/options', (req, res) => {
     FROM options o
     WHERE o.user_id = @uid ${kind ? 'AND o.kind = @kind' : ''}
     ORDER BY o.kind, o.name`;
-  res.json(db.prepare(sql).all(kind ? { uid, kind } : { uid }));
+  return db.prepare(sql).all(kind ? { uid, kind } : { uid });
+}
+
+app.get('/api/options', (req, res) => {
+  const kind = req.query.kind;
+  if (kind && !['campus', 'department'].includes(kind)) {
+    return res.status(400).json({ error: 'kind 须为 campus/department' });
+  }
+  res.json(listOptions(req.user.id, kind));
 });
 
 app.post('/api/options', (req, res) => {
@@ -1022,9 +1028,11 @@ function semesterOverlap(start, weeks, excludeId, uid) {
   return null;
 }
 
-app.get('/api/semesters', (req, res) => {
-  res.json(db.prepare(`SELECT * FROM semesters WHERE user_id = ? ORDER BY start_date DESC`).all(req.user.id));
-});
+function listSemesters(uid) {
+  return db.prepare(`SELECT * FROM semesters WHERE user_id = ? ORDER BY start_date DESC`).all(uid);
+}
+
+app.get('/api/semesters', (req, res) => res.json(listSemesters(req.user.id)));
 
 app.post('/api/semesters', (req, res) => {
   const uid = req.user.id;
@@ -1159,6 +1167,37 @@ app.post('/api/import', (req, res) => {
   res.json({ ok: true, imported: counts });
 });
 
+// ═══════════ 聚合接口（一次请求返回前端渲染所需的全部数据） ═══════════
+
+// 替代此前每次刷新并发 6 个请求（tasks / tags / all / trash / exams / semesters / options）。
+// list    = 按当前视图与筛选条件过滤后的列表（exams 视图为 []，trash 视图等于 trash）
+// tasks   = 全部未删除任务，供刊头进度、侧栏计数、时间线、日历使用
+// trash   = 垃圾桶内的任务
+app.get('/api/bootstrap', (req, res) => {
+  const uid = req.user.id;
+  const query = req.query;
+  const view = query.view || 'all';
+  const isTrash = view === 'trash' && !query.due && !String(query.q || '').trim();
+  const isExams = view === 'exams' && !query.due;
+
+  const tasks = taskQuery(uid, {
+    ...query,
+    view: 'all', status: 'all', tag: undefined, due: undefined, q: undefined,
+    sort: query.sort === 'section' ? 'priority' : (query.sort || 'priority'),
+  });
+  const trash = taskQuery(uid, { view: 'trash' });
+  const plainAll = view === 'all' && !query.tag && !query.due && !String(query.q || '').trim();
+  const list = isExams ? [] : isTrash ? trash : plainAll ? tasks : taskQuery(uid, query);
+
+  res.json({
+    list, tasks, trash,
+    tags: listTags(uid),
+    options: listOptions(uid),
+    semesters: listSemesters(uid),
+    exams: listExams(uid),
+  });
+});
+
 // 未匹配的 /api 路由 → JSON 404（须放在所有 API 路由之后）
 app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
 
@@ -1201,6 +1240,8 @@ module.exports = {
   pad, fmtDate, localToday, weekRange, resolveToday, normalizeSubtasks,
   // 校验与字段白名单
   validate, EDITABLE_FIELDS, validateExam, EXAM_FIELDS, validTagName,
+  // 查询（路由与 /api/bootstrap 共用）
+  taskQuery, listTags, listOptions, listExams, listSemesters,
   // 日期 / 考试 / 学期
   addDaysSrv, timeToMin, minToTime, examTaskTitle, examTaskDue,
   semesterName, semesterOverlap, importRows,
