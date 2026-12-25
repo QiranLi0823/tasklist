@@ -89,12 +89,8 @@
   function pick(box, opt) {
     var sel = box.querySelector('select');
     if (!sel || opt.hasAttribute('data-d')) return;
-    if (sel.value !== opt.getAttribute('data-v')) {
-      sel.value = opt.getAttribute('data-v');
-      // 原生 select 的 change 只在用户操作时触发，这里手动补发，保持既有监听器行为一致
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    }
     closeOpen();
+    setValue(sel, opt.getAttribute('data-v'));   // 先关再改值：改值会触发业务 change，可能重渲染
   }
 
   function enhanceOne(sel) {
@@ -128,11 +124,27 @@
       var opt = e.target.closest('.xsel-opt');
       if (opt) { e.stopPropagation(); pick(box, opt); }
     });
-    // 外部代码改了 value（如 applySettings）时同步外观
-    if (global.MutationObserver) {
-      new MutationObserver(function () { sync(box); }).observe(sel, { attributes: true, attributeFilter: ['value'] });
-    }
+    // 外部代码改了 value（如 applySettings）时同步外观。
+    // 注意：value 是以 property 形式赋值的（el.value = x），attributeFilter 监听不到，
+    // 所以由 setNativeValue 在派发 change 时主动刷新（见下方）。
     sync(box);
+  }
+
+  // 统一的"改原生 select 的值"入口：改完立刻刷新外观，再派发 change。
+  // 这样无论调用方是自定义下拉的 pick()，还是业务代码直接 XSel.setValue(sel, v)，
+  // 按钮上的文字都会同步，不会出现"值变了、显示还是旧值"。
+  function setValue(target, value) {
+    var sel = target && target.tagName === 'SELECT' ? target : (target && target.querySelector('select'));
+    if (!sel) return;
+    if (sel.value !== String(value)) {
+      sel.value = String(value);
+      var box = sel.closest('.xsel');
+      if (box) sync(box);
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      var b2 = sel.closest('.xsel');
+      if (b2) sync(b2);
+    }
   }
 
   // 升级单个 select；已经是 .xsel-native 的直接返回它的容器（这样 refresh 与 enhance 可共用入口）
