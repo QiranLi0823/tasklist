@@ -14,6 +14,9 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new Database(path.join(DATA_DIR, 'tasks.db'));
 db.pragma('journal_mode = WAL');
+// P1.5：开启外键约束。SQLite 默认不启用，exams.task_id → tasks.id 与 task_tags.task_id → tasks.id
+// 必须显式打开才生效；整表迁移期间会临时关掉（PRAGMA 不能在事务内修改）。
+db.pragma('foreign_keys = ON');
 
 // ═══════════ 账号 / 会话 / 设置 ═══════════
 
@@ -148,7 +151,8 @@ db.exec(`
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_exams_user ON exams(user_id)`);
 
-  // 历史遗留：彻底删除任务后 exams.task_id 可能悬空，统一置空（幂等，每次启动校验一次）
+  // 历史遗留：彻底删除任务后 exams.task_id 可能悬空，统一置空（幂等，每次启动校验一次）。
+  // 必须排在后面的外键重建之前——否则悬空值会被原样复制进带外键的新表。
   db.prepare(`UPDATE exams SET task_id = NULL
               WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT id FROM tasks)`).run();
 }
@@ -200,11 +204,112 @@ migrateUserTable('semesters', `
   INSERT INTO semesters (user_id, name, start_date, weeks, created_at) SELECT ${adminId}, name, start_date, weeks, created_at FROM semesters_old;
 `);
 
+// ═══════════ P1.5 表结构迁移（放在以上所有表定型之后） ═══════════
+// 两条迁移都必须排在后面：ALTER TABLE RENAME 会把别表指向它的外键一起改名，
+// 所以 tasks 重建必须早于任何引用 tasks(id) 的表（task_tags、exams）；
+// 而 tasks 重建又要往 tags 里补登标签名，故必须晚于 migrateUserTable('tags')。
+
+// (a) tasks.tag 单值 → task_tags 关联表（一个任务可有多个标签）。
+//     SQLite 不支持直接 DROP COLUMN，沿用本仓库既有的 RENAME → CREATE → INSERT SELECT → DROP 整表重建。
+{
+  const cols = db.prepare(`PRAGMA table_info(tasks)`).all().map((c) => c.name);
+  if (cols.includes('tag')) {
+    db.pragma('foreign_keys = OFF');   // PRAGMA 不能在事务内修改，故在事务外开关
+    db.transaction(() => {
+      db.exec(`ALTER TABLE tasks RENAME TO tasks_old`);
+      db.exec(`
+        CREATE TABLE tasks (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id      INTEGER NOT NULL,
+          title        TEXT NOT NULL,
+          notes        TEXT NOT NULL DEFAULT '',
+          priority     INTEGER NOT NULL DEFAULT 2,   -- 1=高 2=中 3=低
+          due_date     TEXT,                          -- YYYY-MM-DD 或 NULL
+          due_time     TEXT,                          -- HH:MM 或 NULL
+          start_date   TEXT,                          -- YYYY-MM-DD 或 NULL
+          subtasks     TEXT NOT NULL DEFAULT '[]',
+          sort_order   INTEGER NOT NULL DEFAULT 0,
+          done         INTEGER NOT NULL DEFAULT 0,    -- 0/1
+          created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          deleted_at   TEXT                           -- 软删除时间，NULL=正常
+        );`);
+      db.exec(`
+        INSERT INTO tasks (id, user_id, title, notes, priority, due_date, due_time, start_date,
+                           subtasks, sort_order, done, created_at, updated_at, deleted_at)
+        SELECT id, user_id, title, notes, priority, due_date, due_time, start_date,
+               subtasks, sort_order, done, created_at, updated_at, deleted_at
+        FROM tasks_old`);
+      db.exec(`
+        CREATE TABLE task_tags (
+          task_id  INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          tag_name TEXT NOT NULL,
+          PRIMARY KEY (task_id, tag_name)
+        );`);
+      // 旧的单值标签灌进关联表与标签库（空标签不建关系）
+      db.exec(`
+        INSERT OR IGNORE INTO task_tags (task_id, tag_name)
+        SELECT id, tag FROM tasks_old WHERE tag IS NOT NULL AND tag != ''`);
+      db.exec(`
+        INSERT OR IGNORE INTO tags (user_id, name)
+        SELECT user_id, tag FROM tasks_old WHERE tag IS NOT NULL AND tag != ''`);
+      db.exec(`DROP TABLE tasks_old`);   // 连带删掉挂在旧表上的索引
+      db.exec(`CREATE INDEX idx_tasks_user ON tasks(user_id)`);
+    })();
+    db.pragma('foreign_keys = ON');
+    console.log('[migrate] tasks.tag 单列已迁移为 task_tags 关联表');
+  }
+}
+
+// (b) exams.task_id 补外键（P0-1.3 遗留项）：此后删任务由数据库自动置空，不再靠业务代码手工维护。
+//     是否已迁移过，看建表语句里有没有 REFERENCES tasks。
+{
+  const cols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
+  const ddl = (db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exams'`).get() || {}).sql || '';
+  if (cols.length && !/REFERENCES\s+tasks/i.test(ddl)) {
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => {
+      db.exec(`ALTER TABLE exams RENAME TO exams_old`);
+      db.exec(`
+        CREATE TABLE exams (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          subject      TEXT NOT NULL,
+          teacher      TEXT NOT NULL DEFAULT '',
+          exam_date    TEXT NOT NULL,               -- YYYY-MM-DD
+          start_time   TEXT NOT NULL,               -- HH:MM
+          duration_min INTEGER NOT NULL DEFAULT 110,
+          end_time     TEXT NOT NULL,               -- HH:MM（自动算，可改）
+          campus       TEXT NOT NULL DEFAULT '',
+          room         TEXT NOT NULL DEFAULT '',
+          inv_a        TEXT NOT NULL DEFAULT '',    -- 监考甲
+          inv_b        TEXT NOT NULL DEFAULT '',    -- 监考乙
+          a_is_teacher INTEGER NOT NULL DEFAULT 0,  -- 监考甲=任课老师
+          department   TEXT NOT NULL DEFAULT '',    -- 开课院系
+          arrive_min   INTEGER NOT NULL DEFAULT 20, -- 任务提前量（分钟）
+          priority     INTEGER NOT NULL DEFAULT 2,  -- 同步任务的优先级
+          task_id      INTEGER REFERENCES tasks(id) ON DELETE SET NULL,   -- 关联任务
+          notes        TEXT NOT NULL DEFAULT '',
+          created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          deleted_at   TEXT,
+          my_role      TEXT NOT NULL DEFAULT 'a',
+          user_id      INTEGER
+        );`);
+      db.exec(`INSERT INTO exams (${cols.join(',')}) SELECT ${cols.join(',')} FROM exams_old`);
+      db.exec(`DROP TABLE exams_old`);
+      db.exec(`CREATE INDEX idx_exams_user ON exams(user_id)`);
+    })();
+    db.pragma('foreign_keys = ON');
+    console.log('[migrate] exams.task_id 已补 REFERENCES tasks(id) ON DELETE SET NULL');
+  }
+}
+
 // 默认标签 + 从管理员任务自动登记标签
 {
   const insTag = db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`);
   ['工作', '学习', '生活'].forEach((t) => insTag.run(adminId, t));
-  db.prepare(`SELECT DISTINCT tag FROM tasks WHERE tag != '' AND user_id = ?`).all(adminId)
+  db.prepare(`SELECT DISTINCT tag_name AS tag FROM task_tags
+              WHERE task_id IN (SELECT id FROM tasks WHERE user_id = ?)`).all(adminId)
     .forEach((r) => insTag.run(adminId, r.tag));
 }
 
@@ -437,6 +542,59 @@ app.put('/api/admin/invite', requireAdmin, (req, res) => {
 
 // ═══════════ 任务 ═══════════
 
+// ── 标签读写：task_tags 是任务标签的唯一真相（tasks 表已无 tag 列） ──
+
+// 归一化标签输入：接受数组，或逗号（中英文）分隔的字符串；去空、去重、单条 ≤50 字、最多 20 个。
+// 兼容旧契约：老客户端 / 旧备份里的 tag:"xxx" 字符串同样接受（POST、PUT、import 取值时会回退到它）。
+function normalizeTags(value) {
+  let arr = [];
+  if (Array.isArray(value)) arr = value;
+  else if (typeof value === 'string') arr = value.split(/[,，]/);
+  const out = [];
+  for (const raw of arr) {
+    const s = String(raw).trim();
+    if (s && s.length <= 50 && !out.includes(s)) out.push(s);
+  }
+  return out.slice(0, 20);
+}
+
+// 单个任务的标签名列表（按名称排序，保证响应稳定）
+function tagNamesOf(taskId) {
+  return db.prepare(`SELECT tag_name FROM task_tags WHERE task_id = ? ORDER BY tag_name`).all(taskId)
+    .map((r) => r.tag_name);
+}
+
+// 单行：任务 + 标签（POST / PUT / restore 返回任务时统一走它）
+function taskWithTags(id) {
+  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+  return row ? { ...row, tags: tagNamesOf(row.id) } : null;
+}
+
+// 批量：一次查出该用户全部标签关系再分组，避免列表接口 N+1
+function decorateTasks(uid, rows) {
+  const map = {};
+  for (const r of db.prepare(
+    `SELECT tt.task_id AS task_id, tt.tag_name AS tag_name
+     FROM task_tags tt JOIN tasks t ON t.id = tt.task_id
+     WHERE t.user_id = ? ORDER BY tt.tag_name`).all(uid)) {
+    (map[r.task_id] = map[r.task_id] || []).push(r.tag_name);
+  }
+  return rows.map((r) => ({ ...r, tags: map[r.id] || [] }));
+}
+
+// 覆盖式写入某任务的标签，同时把新名字登记进标签库
+function setTaskTags(uid, taskId, tags) {
+  db.prepare(`DELETE FROM task_tags WHERE task_id = ?`).run(taskId);
+  const link = db.prepare(`INSERT OR IGNORE INTO task_tags (task_id, tag_name) VALUES (?, ?)`);
+  const reg = db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`);
+  for (const t of tags) { link.run(taskId, t); reg.run(uid, t); }
+}
+
+// 某标签是否被该用户的任务使用（含垃圾桶内的任务）
+const tagInUse = (uid, name) => !!db.prepare(
+  `SELECT 1 FROM task_tags tt JOIN tasks t ON t.id = tt.task_id
+   WHERE t.user_id = ? AND tt.tag_name = ? LIMIT 1`).get(uid, name);
+
 // 列表查询：?view=all|today|week|backlog|done|trash 或 ?status=&due=&tag=&sort=&q=&today=
 // GET /api/tasks 与 GET /api/bootstrap 共用同一套查询，避免两处逻辑漂移
 function taskQuery(uid, query = {}) {
@@ -475,10 +633,14 @@ function taskQuery(uid, query = {}) {
       else if (/^\d{4}-\d{2}-\d{2}$/.test(due || '')) { where.push('due_date = @dueExact'); params.dueExact = due; }
     }
   }
-  if (tag) { where.push('tag = @tag'); params.tag = tag; }
+  if (tag) {
+    where.push(`EXISTS (SELECT 1 FROM task_tags tt WHERE tt.task_id = tasks.id AND tt.tag_name = @tag)`);
+    params.tag = tag;
+  }
   if (q && String(q).trim()) {
     const like = String(q).trim().replace(/[\\%_]/g, (c) => '\\' + c);
-    where.push(`(title LIKE @q ESCAPE '\\' OR notes LIKE @q ESCAPE '\\' OR tag LIKE @q ESCAPE '\\')`);
+    where.push(`(title LIKE @q ESCAPE '\\' OR notes LIKE @q ESCAPE '\\'
+       OR EXISTS (SELECT 1 FROM task_tags tt2 WHERE tt2.task_id = tasks.id AND tt2.tag_name LIKE @q ESCAPE '\\'))`);
     params.q = `%${like}%`;
   }
 
@@ -491,7 +653,7 @@ function taskQuery(uid, query = {}) {
   };
   const orderSql = view === 'trash' ? 'deleted_at DESC, id DESC' : (orders[sort] || orders.priority);
   const sql = `SELECT * FROM tasks WHERE ${where.join(' AND ')} ORDER BY ${orderSql}`;
-  return db.prepare(sql).all(params);
+  return decorateTasks(uid, db.prepare(sql).all(params));
 }
 
 app.get('/api/tasks', (req, res) => res.json(taskQuery(req.user.id, req.query)));
@@ -516,10 +678,14 @@ function listTags(uid) {
   return db.prepare(`
     SELECT u.tag AS tag, COALESCE(c.count, 0) AS count FROM (
       SELECT name AS tag FROM tags WHERE user_id = @uid
-      UNION SELECT DISTINCT tag FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid
+      UNION SELECT DISTINCT tt.tag_name FROM task_tags tt
+        JOIN tasks t ON t.id = tt.task_id WHERE t.user_id = @uid AND t.deleted_at IS NULL
     ) u
-    LEFT JOIN (SELECT tag, COUNT(*) AS count FROM tasks WHERE tag != '' AND deleted_at IS NULL AND user_id = @uid GROUP BY tag) c
-      ON c.tag = u.tag
+    LEFT JOIN (
+      SELECT tt.tag_name AS tag, COUNT(*) AS count FROM task_tags tt
+        JOIN tasks t ON t.id = tt.task_id WHERE t.user_id = @uid AND t.deleted_at IS NULL
+      GROUP BY tt.tag_name
+    ) c ON c.tag = u.tag
     ORDER BY u.tag
   `).all({ uid });
 }
@@ -535,8 +701,7 @@ app.post('/api/tags', (req, res) => {
   const uid = req.user.id;
   const name = String((req.body || {}).name || '').trim();
   if (!validTagName(name)) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
-  const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name)
-    || db.prepare(`SELECT 1 FROM tasks WHERE user_id = ? AND tag = ? LIMIT 1`).get(uid, name);
+  const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name) || tagInUse(uid, name);
   if (exists) return res.status(409).json({ error: '标签已存在' });
   db.prepare(`INSERT INTO tags (user_id, name) VALUES (?, ?)`).run(uid, name);
   res.status(201).json({ ok: true, tag: name });
@@ -549,25 +714,34 @@ app.put('/api/tags/:name', (req, res) => {
   const name = String((req.body || {}).name || '').trim();
   if (!validTagName(name)) return res.status(400).json({ error: 'name 必填且 ≤50 字' });
   if (name !== old) {
-    const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name)
-      || db.prepare(`SELECT 1 FROM tasks WHERE user_id = ? AND tag = ? LIMIT 1`).get(uid, name);
+    const exists = db.prepare(`SELECT 1 FROM tags WHERE user_id = ? AND name = ?`).get(uid, name) || tagInUse(uid, name);
     if (exists) return res.status(409).json({ error: '目标标签已存在' });
   }
   const updated = db.transaction(() => {
     db.prepare(`DELETE FROM tags WHERE user_id = ? AND name = ?`).run(uid, old);
     db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, name);
-    return db.prepare(`UPDATE tasks SET tag = ?, updated_at = datetime('now') WHERE user_id = ? AND tag = ?`).run(name, uid, old).changes;
+    // 任务侧：把挂在 old 上的关系换成 name（任务若已挂着 name，靠主键去重，等于只删不增）
+    const linked = db.prepare(
+      `SELECT tt.task_id AS task_id FROM task_tags tt JOIN tasks t ON t.id = tt.task_id
+       WHERE t.user_id = ? AND tt.tag_name = ?`).all(uid, old);
+    db.prepare(`DELETE FROM task_tags WHERE tag_name = ? AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)`)
+      .run(old, uid);
+    const ins = db.prepare(`INSERT OR IGNORE INTO task_tags (task_id, tag_name) VALUES (?, ?)`);
+    for (const r of linked) ins.run(r.task_id, name);
+    return linked.length;
   })();
   res.json({ ok: true, from: old, to: name, updated });
 });
 
-// 删除标签（关联任务清空标签）
+// 删除标签（关联任务清空该标签）
 app.delete('/api/tags/:name', (req, res) => {
   const uid = req.user.id;
   const name = req.params.name;
   const cleared = db.transaction(() => {
     db.prepare(`DELETE FROM tags WHERE user_id = ? AND name = ?`).run(uid, name);
-    return db.prepare(`UPDATE tasks SET tag = '', updated_at = datetime('now') WHERE user_id = ? AND tag = ?`).run(uid, name).changes;
+    return db.prepare(
+      `DELETE FROM task_tags WHERE tag_name = ? AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)`
+    ).run(name, uid).changes;
   })();
   res.json({ ok: true, cleared });
 });
@@ -586,7 +760,15 @@ function validate(body, partial = false) {
       && !/^\d{4}-\d{2}-\d{2}$/.test(t.start_date)) errors.push('start_date 格式须为 YYYY-MM-DD');
   if (t.done !== undefined && ![0, 1].includes(Number(t.done))) errors.push('done 须为 0/1');
   if (t.notes !== undefined && String(t.notes).length > 2000) errors.push('notes 过长（最多 2000 字）');
+  // 标签：新契约是 tags 数组；tag 字符串仍校验（兼容旧客户端与旧备份）
   if (t.tag !== undefined && String(t.tag).trim().length > 50) errors.push('tag 过长（最多 50 字）');
+  if (t.tags !== undefined && !Array.isArray(t.tags) && typeof t.tags !== 'string') {
+    errors.push('tags 须为字符串数组');
+  } else if (t.tags !== undefined) {
+    const list = Array.isArray(t.tags) ? t.tags : String(t.tags).split(/[,，]/);
+    if (list.length > 20) errors.push('tags 最多 20 个');
+    if (list.some((x) => String(x).trim().length > 50)) errors.push('tag 过长（最多 50 字）');
+  }
   if (t.due_time !== undefined && t.due_time !== null && t.due_time !== ''
       && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.due_time)) errors.push('due_time 格式须为 HH:MM');
   if (t.subtasks !== undefined && t.subtasks !== null) {
@@ -609,29 +791,30 @@ app.post('/api/tasks', (req, res) => {
   if (b.start_date && b.due_date && b.start_date > b.due_date) {
     return res.status(400).json({ errors: ['start_date 不能晚于 due_date'] });
   }
-  const info = db.prepare(
-    `INSERT INTO tasks (user_id, title, notes, tag, priority, due_date, due_time, start_date, subtasks, sort_order)
-     VALUES (@uid, @title, @notes, @tag, @priority, @due_date, @due_time, @start_date, @subtasks,
-             COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
-  ).run({
-    uid,
-    title: b.title.trim(),
-    notes: (b.notes || '').toString(),
-    tag: (b.tag || '').toString().trim(),
-    priority: Number(b.priority || 2),
-    due_date: b.due_date || null,
-    due_time: b.due_time || null,
-    start_date: b.start_date || null,
-    subtasks: JSON.stringify(normalizeSubtasks(b.subtasks)),
-  });
-  if (b.tag && String(b.tag).trim()) {
-    db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, String(b.tag).trim());
-  }
-  res.status(201).json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid));
+  const tags = normalizeTags(b.tags !== undefined ? b.tags : b.tag);   // b.tag 为旧契约回退
+  const taskId = db.transaction(() => {
+    const info = db.prepare(
+      `INSERT INTO tasks (user_id, title, notes, priority, due_date, due_time, start_date, subtasks, sort_order)
+       VALUES (@uid, @title, @notes, @priority, @due_date, @due_time, @start_date, @subtasks,
+               COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
+    ).run({
+      uid,
+      title: b.title.trim(),
+      notes: (b.notes || '').toString(),
+      priority: Number(b.priority || 2),
+      due_date: b.due_date || null,
+      due_time: b.due_time || null,
+      start_date: b.start_date || null,
+      subtasks: JSON.stringify(normalizeSubtasks(b.subtasks)),
+    });
+    setTaskTags(uid, info.lastInsertRowid, tags);
+    return info.lastInsertRowid;
+  })();
+  res.status(201).json(taskWithTags(taskId));
 });
 
-// 更新（含勾选完成）——只接受白名单字段
-const EDITABLE_FIELDS = ['title', 'notes', 'tag', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done'];
+// 更新（含勾选完成）——只接受白名单字段；tags 不是列字段，单独走 task_tags
+const EDITABLE_FIELDS = ['title', 'notes', 'tags', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done'];
 
 app.put('/api/tasks/:id', (req, res) => {
   const uid = req.user.id;
@@ -642,8 +825,13 @@ app.put('/api/tasks/:id', (req, res) => {
 
   const merged = { ...task };
   for (const k of EDITABLE_FIELDS) {
+    if (k === 'tags') continue;                       // 非列字段，下面单独取
     if (req.body[k] !== undefined) merged[k] = req.body[k];
   }
+  // tags 优先；只给 tag（旧契约）时同样接受；两者都不给则保持原样
+  merged.tags = req.body.tags !== undefined ? normalizeTags(req.body.tags)
+    : req.body.tag !== undefined ? normalizeTags(req.body.tag)
+    : tagNamesOf(task.id);
   merged.title = String(merged.title).trim();
   merged.priority = Number(merged.priority);
   merged.done = Number(merged.done);
@@ -655,26 +843,27 @@ app.put('/api/tasks/:id', (req, res) => {
   }
   merged.subtasks = JSON.stringify(normalizeSubtasks(merged.subtasks));
 
-  db.prepare(
-    `UPDATE tasks SET title=@title, notes=@notes, tag=@tag, priority=@priority,
-       due_date=@due_date, due_time=@due_time, start_date=@start_date, subtasks=@subtasks, done=@done,
-       updated_at=datetime('now')
-     WHERE id=@id AND user_id=@uid`
-  ).run({
-    id: task.id,
-    uid,
-    title: merged.title,
-    notes: merged.notes || '',
-    tag: merged.tag || '',
-    priority: merged.priority,
-    due_date: merged.due_date,
-    due_time: merged.due_time,
-    start_date: merged.start_date,
-    subtasks: merged.subtasks,
-    done: merged.done,
-  });
-  if (merged.tag) db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)`).run(uid, merged.tag);
-  res.json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE tasks SET title=@title, notes=@notes, priority=@priority,
+         due_date=@due_date, due_time=@due_time, start_date=@start_date, subtasks=@subtasks, done=@done,
+         updated_at=datetime('now')
+       WHERE id=@id AND user_id=@uid`
+    ).run({
+      id: task.id,
+      uid,
+      title: merged.title,
+      notes: merged.notes || '',
+      priority: merged.priority,
+      due_date: merged.due_date,
+      due_time: merged.due_time,
+      start_date: merged.start_date,
+      subtasks: merged.subtasks,
+      done: merged.done,
+    });
+    setTaskTags(uid, task.id, merged.tags);
+  })();
+  res.json(taskWithTags(task.id));
 });
 
 // 删除（软删除 → 移入垃圾桶）
@@ -692,7 +881,7 @@ app.post('/api/tasks/:id/restore', (req, res) => {
     `UPDATE tasks SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`
   ).run(req.params.id, req.user.id);
   if (!info.changes) return res.status(404).json({ error: '任务不在垃圾桶中' });
-  res.json(db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id));
+  res.json(taskWithTags(req.params.id));
 });
 
 // 清理已完成（软删除 → 移入垃圾桶）
@@ -706,12 +895,8 @@ app.delete('/api/tasks-done', (req, res) => {
 // 彻底删除单条（仅限垃圾桶内）
 app.delete('/api/trash/:id', (req, res) => {
   const uid = req.user.id;
-  const info = db.transaction(() => {
-    const del = db.prepare(`DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, uid);
-    // 解除考试对该任务的引用：表间无外键约束，需手动维护，否则 exams.task_id 会悬空
-    db.prepare(`UPDATE exams SET task_id = NULL WHERE user_id = ? AND task_id = ?`).run(uid, req.params.id);
-    return del;
-  })();
+  // 外键已接管级联：task_tags 由 ON DELETE CASCADE 清除，exams.task_id 由 ON DELETE SET NULL 置空
+  const info = db.prepare(`DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`).run(req.params.id, uid);
   if (!info.changes) return res.status(404).json({ error: '任务不在垃圾桶中' });
   res.json({ ok: true });
 });
@@ -719,14 +904,7 @@ app.delete('/api/trash/:id', (req, res) => {
 // 清空垃圾桶
 app.delete('/api/trash', (req, res) => {
   const uid = req.user.id;
-  const info = db.transaction(() => {
-    const del = db.prepare(`DELETE FROM tasks WHERE user_id = ? AND deleted_at IS NOT NULL`).run(uid);
-    // 同上：清空垃圾桶后，指向这些任务的考试引用一并置空
-    db.prepare(`UPDATE exams SET task_id = NULL
-                WHERE user_id = ? AND task_id IS NOT NULL
-                  AND task_id NOT IN (SELECT id FROM tasks WHERE user_id = ?)`).run(uid, uid);
-    return del;
-  })();
+  const info = db.prepare(`DELETE FROM tasks WHERE user_id = ? AND deleted_at IS NOT NULL`).run(uid);
   res.json({ ok: true, deleted: info.changes });
 });
 
@@ -770,11 +948,11 @@ function syncExamTask(x) {
     return task.id;
   }
   const info = db.prepare(
-    `INSERT INTO tasks (user_id, title, tag, priority, due_date, due_time, sort_order)
-     VALUES (@uid, @title, '考试', @priority, @due_date, @due_time,
+    `INSERT INTO tasks (user_id, title, priority, due_date, due_time, sort_order)
+     VALUES (@uid, @title, @priority, @due_date, @due_time,
              COALESCE((SELECT MAX(sort_order) FROM tasks WHERE user_id = @uid), 0) + 1)`
   ).run({ uid: x.user_id, title, priority: x.priority, due_date, due_time });
-  db.prepare(`INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, '考试')`).run(x.user_id);
+  setTaskTags(x.user_id, info.lastInsertRowid, ['考试']);
   return info.lastInsertRowid;
 }
 
@@ -1129,6 +1307,7 @@ app.post('/api/import', (req, res) => {
     // 任务：不保留 id（重新分配），记录 old->new 映射，供考试 task_id 重映射
     const taskCols = db.prepare(`PRAGMA table_info(tasks)`).all().map((c) => c.name).filter((c) => c !== 'id');
     const taskCache = {};
+    const tagLink = db.prepare(`INSERT OR IGNORE INTO task_tags (task_id, tag_name) VALUES (?, ?)`);
     const idMap = {};
     let taskN = 0;
     for (const r of [...(b.tasks || []), ...(b.trash || [])]) {
@@ -1142,6 +1321,11 @@ app.post('/api/import', (req, res) => {
       for (const c of use) params[c] = obj[c];
       const info = taskCache[key].run(params);
       if (r.id != null) idMap[r.id] = info.lastInsertRowid;
+      // 标签：tasks 表已无 tag 列，新格式取 r.tags 数组，旧格式回退 r.tag 字符串
+      for (const tn of normalizeTags(r.tags !== undefined ? r.tags : r.tag)) {
+        tagIns.run(uid, tn);
+        tagLink.run(info.lastInsertRowid, tn);
+      }
       taskN++;
     }
 
@@ -1242,6 +1426,8 @@ module.exports = {
   validate, EDITABLE_FIELDS, validateExam, EXAM_FIELDS, validTagName,
   // 查询（路由与 /api/bootstrap 共用）
   taskQuery, listTags, listOptions, listExams, listSemesters,
+  // 标签（P1.5 多标签）
+  normalizeTags, tagNamesOf, taskWithTags, decorateTasks,
   // 日期 / 考试 / 学期
   addDaysSrv, timeToMin, minToTime, examTaskTitle, examTaskDue,
   semesterName, semesterOverlap, importRows,

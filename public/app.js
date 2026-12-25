@@ -293,7 +293,7 @@ $('#tag-rows').addEventListener('click', async (e) => {
       showToast(`已删除标签「${tag}」`, async () => {
         await api('/api/tags', { method: 'POST', body: JSON.stringify({ name: tag }) }).catch(() => {});
         for (const t of affected) {
-          await api(`/api/tasks/${t.id}`, { method: 'PUT', body: JSON.stringify({ tag }) });
+          await api(`/api/tasks/${t.id}`, { method: 'PUT', body: JSON.stringify({ tags: [tag] }) });
         }
       });
       await loadTagManager();
@@ -358,7 +358,7 @@ function dueCountdown(t) {
 function metaHtml(t) {
   const today = todayStr();
   const parts = [`<b class="m-p p${t.priority}">P${t.priority}</b>`];
-  if (t.tag) parts.push(`<span class="m-tag">#${escapeHtml(t.tag)}</span>`);
+  for (const tg of t.tags || []) parts.push(`<span class="m-tag">#${escapeHtml(tg)}</span>`);
   const ex = examByTask[t.id];
   if (ex) {
     const bits = [];
@@ -588,7 +588,7 @@ $('#quick-add').addEventListener('submit', async (e) => {
       method: 'POST',
       body: JSON.stringify({
         title,
-        tag: $('#qa-tag').value,
+        tags: $('#qa-tag').value ? [$('#qa-tag').value] : [],
         priority: Number($('#qa-priority').value),
         start_date: startDate,
         due_date: dueDate,
@@ -997,7 +997,7 @@ $('#timeline').addEventListener('mouseover', (e) => {
     <div class="pv-kicker">PREVIEW</div>
     <div class="pv-title">${escapeHtml(t.title)}</div>
     ${t.notes ? `<div class="pv-notes">${escapeHtml(t.notes)}</div>` : ''}
-    <div class="pv-meta">P${escapeHtml(t.priority)}${t.tag ? ` · #${escapeHtml(t.tag)}` : ''}${t.due_date ? ` · DUE ${escapeHtml(t.due_date)}${t.due_time ? ' ' + escapeHtml(t.due_time) : ''}` : ''}${subs.length ? ` · 子任务 ${subs.filter((s) => s.done).length}/${subs.length}` : ''}${t.done ? ' · 已完成' : ''}</div>`;
+    <div class="pv-meta">P${escapeHtml(t.priority)}${(t.tags || []).length ? ` · ${(t.tags || []).map((x) => '#' + escapeHtml(x)).join(' ')}` : ''}${t.due_date ? ` · DUE ${escapeHtml(t.due_date)}${t.due_time ? ' ' + escapeHtml(t.due_time) : ''}` : ''}${subs.length ? ` · 子任务 ${subs.filter((s) => s.done).length}/${subs.length}` : ''}${t.done ? ' · 已完成' : ''}</div>`;
   const r = btn.getBoundingClientRect();
   const pr = $('#tl-panel').getBoundingClientRect();
   const PV_W = 250;
@@ -1027,13 +1027,19 @@ function renderInspSubs() {
   $('#sub-progress').textContent = `${inspSubs.filter((s) => s.done).length}/${inspSubs.length}`;
 }
 
+// 抽屉里的标签输入框是「逗号分隔的多标签串」，提交前拆成数组
+// （服务端 normalizeTags 会再去空、去重、限长，这里只负责拆分）
+function splitTagInput(v) {
+  return String(v || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
+}
+
 function openInspector(id) {
   const t = taskById[id];
   if (!t) return;
   $('#ed-id').value = t.id;
   $('#ed-title').value = t.title;
   $('#ed-notes').value = t.notes || '';
-  $('#ed-tag').value = t.tag || '';
+  $('#ed-tag').value = (t.tags || []).join(', ');
   $('#ed-priority').value = t.priority;
   $('#ed-start').value = t.start_date || '';
   $('#ed-due').value = t.due_date || '';
@@ -1082,7 +1088,7 @@ $('#insp-form').addEventListener('submit', async (e) => {
       body: JSON.stringify({
         title: $('#ed-title').value.trim(),
         notes: $('#ed-notes').value,
-        tag: $('#ed-tag').value.trim(),
+        tags: splitTagInput($('#ed-tag').value),
         priority: Number($('#ed-priority').value),
         start_date: startDate,
         due_date: dueDate,

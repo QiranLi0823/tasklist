@@ -102,12 +102,28 @@ test('validate：任务字段校验', () => {
   assert.deepStrictEqual(S.validate({ title: 'x', done: 2 }), ['done 须为 0/1']);
   assert.deepStrictEqual(S.validate({ title: 'x', notes: 'a'.repeat(2001) }), ['notes 过长（最多 2000 字）']);
   assert.deepStrictEqual(S.validate({ title: 'x', tag: 'a'.repeat(51) }), ['tag 过长（最多 50 字）']);
+  assert.deepStrictEqual(S.validate({ title: 'x', tags: ['a'.repeat(51)] }), ['tag 过长（最多 50 字）']);
+  assert.deepStrictEqual(S.validate({ title: 'x', tags: '工作,学习' }), [], 'tags 也接受逗号字符串');
+  assert.deepStrictEqual(S.validate({ title: 'x', tags: 42 }), ['tags 须为字符串数组']);
+  assert.deepStrictEqual(S.validate({ title: 'x', tags: Array(21).fill('t') }), ['tags 最多 20 个']);
 
   const subErr = 'subtasks 须为 {text,done} 数组（≤50 条，单条 ≤200 字）';
   assert.deepStrictEqual(S.validate({ title: 'x', subtasks: [{ text: 'a', done: 1 }] }), []);
   assert.deepStrictEqual(S.validate({ title: 'x', subtasks: [{ text: '' }] }), [subErr]);
   assert.deepStrictEqual(S.validate({ title: 'x', subtasks: Array(51).fill({ text: 'a' }) }), [subErr]);
   assert.deepStrictEqual(S.validate({ title: 'x', subtasks: [{ text: 'a'.repeat(201) }] }), [subErr]);
+});
+
+test('normalizeTags：数组 / 逗号字符串 / 旧 tag 字段统一成去重数组', () => {
+  assert.deepStrictEqual(S.normalizeTags(['工作', '学习']), ['工作', '学习']);
+  assert.deepStrictEqual(S.normalizeTags([' 工作 ', '工作', '', '学习']), ['工作', '学习'], 'trim + 去重 + 去空');
+  assert.deepStrictEqual(S.normalizeTags('工作, 学习，生活'), ['工作', '学习', '生活'], '中英文逗号都能分隔');
+  assert.deepStrictEqual(S.normalizeTags('工作'), ['工作'], '兼容旧契约：单个字符串');
+  assert.deepStrictEqual(S.normalizeTags(['a'.repeat(51), 'ok']), ['ok'], '超长的丢弃');
+  assert.strictEqual(S.normalizeTags(Array(25).fill(0).map((_, i) => `t${i}`)).length, 20, '最多 20 个');
+  assert.deepStrictEqual(S.normalizeTags(undefined), []);
+  assert.deepStrictEqual(S.normalizeTags(null), []);
+  assert.deepStrictEqual(S.normalizeTags(42), [], '非数组非字符串 → 空');
 });
 
 test('validateExam：考试字段校验', () => {
@@ -143,7 +159,7 @@ test('validTagName：非空且 ≤50 字', () => {
 
 test('EDITABLE_FIELDS / EXAM_FIELDS 字段白名单', () => {
   assert.deepStrictEqual(S.EDITABLE_FIELDS,
-    ['title', 'notes', 'tag', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done']);
+    ['title', 'notes', 'tags', 'priority', 'due_date', 'due_time', 'start_date', 'subtasks', 'done']);
   assert.deepStrictEqual(S.EXAM_FIELDS,
     ['subject', 'teacher', 'exam_date', 'start_time', 'duration_min', 'end_time',
       'campus', 'room', 'inv_a', 'inv_b', 'a_is_teacher', 'my_role', 'department', 'arrive_min', 'priority', 'notes']);

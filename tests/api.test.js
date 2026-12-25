@@ -233,7 +233,7 @@ test('考试：新建自动生成关联任务，更新会同步标题与时间',
   assert.strictEqual(ex.data.end_time, '11:30', 'end_time 由 start_time + duration 推导');
   assert.ok(ex.data.task_id, '应自动生成关联任务');
   assert.strictEqual((await listTasks(u1)).find((t) => t.id === ex.data.task_id).title, '监考（王老师/我）：概率论');
-  assert.strictEqual((await listTasks(u1)).find((t) => t.id === ex.data.task_id).tag, '考试');
+  assert.deepStrictEqual((await listTasks(u1)).find((t) => t.id === ex.data.task_id).tags, ['考试']);
 
   const upd = await api(`/api/exams/${ex.data.id}`, { method: 'PUT', body: { subject: '随机过程', start_time: '14:00' }, cookie: u1 });
   assert.strictEqual(upd.status, 200);
@@ -292,13 +292,40 @@ test('标签：新建即入库，重命名同步任务，删除清空任务标�
   const ren = await api('/api/tags/' + encodeURIComponent('临时标签'), { method: 'PUT', body: { name: '改名后' }, cookie: u1 });
   assert.strictEqual(ren.status, 200);
   assert.strictEqual(ren.data.updated, 1);
-  assert.strictEqual((await listTasks(u1)).find((x) => x.id === t.data.id).tag, '改名后');
+  assert.deepStrictEqual((await listTasks(u1)).find((x) => x.id === t.data.id).tags, ['改名后']);
   assert.strictEqual((await api('/api/tags', { method: 'POST', body: { name: '改名后' }, cookie: u1 })).status, 409);
   assert.strictEqual((await api('/api/tags', { method: 'POST', body: { name: '' }, cookie: u1 })).status, 400);
   const del = await api('/api/tags/' + encodeURIComponent('改名后'), { method: 'DELETE', cookie: u1 });
   assert.strictEqual(del.status, 200);
   assert.strictEqual(del.data.cleared, 1);
-  assert.strictEqual((await listTasks(u1)).find((x) => x.id === t.data.id).tag, '');
+  assert.deepStrictEqual((await listTasks(u1)).find((x) => x.id === t.data.id).tags, []);
+});
+
+test('[P1.5] 多标签：建 3 个（含重复）/ 按每个标签筛选 / 改成 1 个 / 彻底删除后级联清除', async () => {
+  const t = await api('/api/tasks', {
+    method: 'POST',
+    body: { title: '多标签任务', priority: 2, tags: ['期末', '监考', '期末'] },
+    cookie: u1,
+  });
+  assert.strictEqual(t.status, 201);
+  assert.deepStrictEqual([...t.data.tags].sort(), ['监考', '期末'].sort(), '返回去重后的标签集合');
+
+  for (const name of ['期末', '监考']) {
+    const r = await api(`/api/tasks?view=all&tag=${encodeURIComponent(name)}`, { cookie: u1 });
+    assert.ok(r.data.some((x) => x.id === t.data.id), `按「${name}」筛选应命中同一任务`);
+  }
+  assert.ok((await api('/api/tags', { cookie: u1 })).data.some((x) => x.tag === '期末' && x.count === 1),
+    '新标签自动登记进标签库并计数');
+
+  const upd = await api(`/api/tasks/${t.data.id}`, { method: 'PUT', body: { tags: ['监考'] }, cookie: u1 });
+  assert.deepStrictEqual(upd.data.tags, ['监考'], 'PUT 是覆盖式更新，不是追加');
+  assert.strictEqual((await api('/api/tags', { cookie: u1 })).data.find((x) => x.tag === '期末').count, 0,
+    '摘掉后标签库仍保留该名字，计数归零');
+
+  await api(`/api/tasks/${t.data.id}`, { method: 'DELETE', cookie: u1 });
+  await api(`/api/trash/${t.data.id}`, { method: 'DELETE', cookie: u1 });
+  assert.strictEqual((await api('/api/tags', { cookie: u1 })).data.find((x) => x.tag === '监考').count, 0,
+    '任务被彻底删除后 task_tags 由外键级联清除');
 });
 
 test('字典：新建 / 重命名同步考试 / 删除清空字段 / kind 校验', async () => {
@@ -352,6 +379,7 @@ test('导入：必须显式 replace:true，导入后覆盖该账号全部数据'
   const list = await listTasks(c);
   assert.strictEqual(list.length, 1, '旧数据应被覆盖');
   assert.strictEqual(list[0].title, '导入的任务');
+  assert.deepStrictEqual(list[0].tags, ['工作'], '旧备份的 tag 字符串应转成 tags 数组');
   assert.ok((await api('/api/tags', { cookie: c })).data.some((x) => x.tag === '导入标签'));
 });
 
